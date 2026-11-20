@@ -10,15 +10,21 @@ this repository is the hardware, the drivers and the device logic around it.
 
 **Want to build one?** The build guide has the parts list, the wiring, the
 resistor colour codes and a bring-up sequence that tells you where to look
-when something is wrong. Two formats, same content — and the bench build
-drawn:
+when something is wrong. Two formats, same content:
 
 - **[docs/build-guide.html](docs/build-guide.html)** — open in a browser.
   Rendered wiring diagrams and colour-band charts; the nicer read.
 - **[docs/HARDWARE.md](docs/HARDWARE.md)** — plain Markdown. Renders on
   GitHub, diffs cleanly, greps.
-- **[docs/breadboard.svg](docs/breadboard.svg)** — the bench build drawn
-  as a breadboard: every wire in one picture. It appears in both guides above.
+
+[![The OpenReader bench build on a full-size breadboard: MB102 supply at the
+left end, the DSD TECH SH-U12 RS-485 module, the SunFounder RC522 card reader,
+the Waveshare ESP32-C6-LCD-1.47, and the 1 kΩ/2 kΩ divider on the
+transceiver's TXD line.](docs/breadboard.svg)](docs/breadboard.svg)
+
+The bench build, every wire in one picture. Click it for the full-size
+version. The pin tables in the guides and [`main/board.h`](main/board.h)
+remain the authority; the drawing follows them.
 
 ---
 
