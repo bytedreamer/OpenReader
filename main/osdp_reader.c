@@ -106,11 +106,17 @@ static bool s_restart_queued;   /* an unsolicited osdp_LSTATR is in the queue */
 typedef enum {
     SC_MODE_OFF = 0,    /* no crypto bound; this PD speaks clear text     */
     SC_MODE_INSTALL,    /* keyed with SCBK-D, waiting for an osdp_KEYSET  */
-    SC_MODE_KEYED,      /* an operational SCBK is bound; SCBK-D refused   */
+    SC_MODE_KEYED,      /* holds an SC1 or SC2 key; SCBK-D refused        */
     SC_MODE_FAULT,      /* crypto bound, no usable key — see bind_sc()    */
 } sc_mode_t;
 
 static sc_mode_t s_sc_mode = SC_MODE_OFF;
+
+#if CONFIG_OPENREADER_SC2
+/* What SC1's slot of the key store holds. s_sc_mode can't say: a reader keyed
+ * only over SC2 is SC_MODE_KEYED with this slot empty. */
+static sc_key_state_t s_sc1_key = SC_KEY_NONE;
+#endif
 
 /* ---- Identity ----------------------------------------------------------- */
 
@@ -360,12 +366,44 @@ static bool build_cuid(uint8_t cuid[OSDP_SC_CUID_LEN])
  * re-handshakes when it chooses. Between those two events the PD would still
  * accept key selector 0 — and an attacker watching the bus has just seen the
  * one command that tells them the reader is now worth re-handshaking with a
- * key they already know. */
+ * key they already know.
+ *
+ * A handshake begun on SCBK-D but not finished goes with it. */
 static void withdraw_scbk_d(void)
 {
     s_pd.sc.scbk_d_set = false;
     memset(s_pd.sc.scbk_d, 0, sizeof(s_pd.sc.scbk_d));
+    s_pd.sc.got_chlng = false;
 }
+
+#if CONFIG_OPENREADER_SC2
+/* Being keyed on one channel closes the way in on the other.
+ *
+ * SC1 and SC2 each have a door for a reader nobody has keyed: SCBK-D, which
+ * is published, and pairing, which under the demo CA is open to anyone. Left
+ * open on a reader that is keyed, either one lets a stranger on the bus
+ * open a session of their own, collect card reads and store their own key.
+ *
+ * bind_sc() settles this at boot. This is for a reader keyed while running.
+ * osdp_KEYSET and pairing both happen inside osdp_pd_tick(), where the PD's
+ * pairing state must not be touched, so it runs right after every tick. */
+static void close_other_channel(void)
+{
+    if (s_sc1_key != SC_KEY_NONE) {
+        sc2_close_pairing(&s_pd);
+        return;
+    }
+    if (sc2_key_state() == SC_KEY_LOADED && s_sc_mode != SC_MODE_KEYED) {
+        withdraw_scbk_d();
+        /* With no SC1 key, a session that is up is on SCBK-D, and would
+         * otherwise outlive the key. */
+        osdp_sc_session_init(&s_pd.sc.session);
+        s_sc_mode = SC_MODE_KEYED;
+        ESP_LOGI(TAG, "paired over SC2; this reader no longer answers "
+                      "SCBK-D");
+    }
+}
+#endif
 
 /* Decide which key this PD comes up on, and bind it.
  *
@@ -376,6 +414,9 @@ static void withdraw_scbk_d(void)
  *   a key came back    answer on that key ALONE. SCBK-D is never bound, so
  *                      being keyed actually means something.
  *   stored, unreadable answer on nothing at all, and say so loudly.
+ *
+ * On an SC2 build "nothing stored" means nothing for SC2 either. A reader
+ * paired over SC2 is keyed, and must not answer SCBK-D.
  *
  * That last case is the one worth defending. Falling back to install mode
  * when the key store looks damaged would hand anyone who can corrupt flash a
@@ -400,6 +441,16 @@ static void bind_sc(void)
     uint8_t scbk[SC_KEY_LEN];
     const sc_key_state_t stored = sc_key_load(scbk);
 
+#if CONFIG_OPENREADER_SC2
+    /* Before SC1 picks its key, because whether SCBK-D may be answered
+     * depends on what SC2 has stored. Shares the cUID, which is the PD's
+     * identity, not SC1's. */
+    _Static_assert(OSDP3_CUID_LEN == OSDP_SC_CUID_LEN,
+                   "SC1 and SC2 no longer agree on the cUID length");
+    s_sc1_key = stored;
+    sc2_bind(&s_pd, cuid, stored != SC_KEY_NONE);
+#endif
+
     switch (stored) {
     case SC_KEY_LOADED:
         osdp_pd_set_sc_scbk(&s_pd, scbk);
@@ -412,6 +463,21 @@ static void bind_sc(void)
         break;
 
     case SC_KEY_NONE:
+#if CONFIG_OPENREADER_SC2
+        if (sc2_key_state() == SC_KEY_LOADED) {
+            s_sc_mode = SC_MODE_KEYED;
+            ESP_LOGI(TAG, "Secure Channel: keyed over SC2 only; SC1 and "
+                          "SCBK-D refused");
+            break;
+        }
+        if (sc2_key_state() != SC_KEY_NONE) {
+            s_sc_mode = SC_MODE_FAULT;
+            ESP_LOGE(TAG, "Secure Channel: the stored SC2 key will not come "
+                          "back. Refusing SCBK-D too: this reader has been "
+                          "keyed.");
+            break;
+        }
+#endif
 #if CONFIG_OPENREADER_SC_INSTALL_MODE
         osdp_pd_set_sc_scbk_d(&s_pd, OSDP_SCBK_DEFAULT);
         s_sc_mode = SC_MODE_INSTALL;
@@ -439,15 +505,6 @@ static void bind_sc(void)
     /* The library copied what it needs; this stack frame should not still be
      * holding the SCBK when the next call reuses it. */
     memset(scbk, 0, sizeof(scbk));
-
-#if CONFIG_OPENREADER_SC2
-    /* SC2 has its own key and its own policy for getting one, and it runs
-     * whatever state SC1 is in: the ACU chooses which channel to open. It
-     * shares the cUID, which is the PD's identity, not SC1's. */
-    _Static_assert(OSDP3_CUID_LEN == OSDP_SC_CUID_LEN,
-                   "SC1 and SC2 no longer agree on the cUID length");
-    sc2_bind(&s_pd, cuid);
-#endif
 }
 #endif /* CONFIG_OPENREADER_SECURE_CHANNEL */
 
@@ -637,6 +694,9 @@ static osdp_status_t command_handler(void *user, uint8_t code,
              * when it chooses. */
             withdraw_scbk_d();
             s_sc_mode = SC_MODE_KEYED;
+#if CONFIG_OPENREADER_SC2
+            s_sc1_key = SC_KEY_LOADED;
+#endif
             ESP_LOGI(TAG, "osdp_KEYSET applied and stored; this reader is "
                           "now keyed and no longer answers SCBK-D");
 
@@ -1140,6 +1200,9 @@ void osdp_reader_run(void)
 
     for (;;) {
         osdp_pd_tick(&s_pd);
+#if CONFIG_OPENREADER_SC2
+        close_other_channel();
+#endif
         drain_card_queue();
 
 #if CONFIG_OPENREADER_KEY_RESET

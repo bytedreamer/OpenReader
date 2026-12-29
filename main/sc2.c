@@ -31,6 +31,9 @@ _Static_assert(sizeof(osdp_pair_ca_pk) == OSDP_MLDSA44_PK_LEN,
 /* Several KB of message buffers, so static rather than on any stack. */
 static osdp_pd_pair_t s_pair;
 
+/* What SC2's slot of the key store holds. */
+static sc_key_state_t s_key = SC_KEY_NONE;
+
 /* Pairing has verified the ACU and derived a key; the PD has not yet told
  * the ACU it succeeded. Saving the key here, before that reply, means a
  * reported success always survives a power cycle. Returning false makes the
@@ -65,13 +68,42 @@ static bool on_paired(void                   *user,
         ESP_LOGE(TAG, "could not store the paired key; refusing the pairing");
         return false;
     }
+    s_key = SC_KEY_LOADED;
     return true;
 }
 
-void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN])
+sc_key_state_t sc2_key_state(void)
 {
+    return s_key;
+}
+
+void sc2_close_pairing(osdp_pd_t *pd)
+{
+#if CONFIG_OPENREADER_SC2_DENY_REPAIR
+    if (s_key != SC_KEY_NONE || pd->pair == NULL) {
+        return;
+    }
+    /* Written directly because osdp_pd_attach_pair() ignores a NULL driver,
+     * so the library has no way to detach one. */
+    pd->pair = NULL;
+    ESP_LOGI(TAG, "keyed over SC1; no longer accepting pairing");
+#else
+    (void)pd;
+#endif
+}
+
+void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN],
+              bool sc1_keyed)
+{
+    /* Before anything that can fail. The caller decides from s_key whether
+     * to answer SCBK-D, and a paired reader must not fall back to it because
+     * the SC2 crypto did not come up. */
+    uint8_t scbk[SC2_KEY_LEN];
+    s_key = sc_key_load_sc2(scbk);
+
     const osdp3_crypto_t *link = sc2_crypto_link();
     if (link == NULL) {
+        memset(scbk, 0, sizeof(scbk));
         ESP_LOGE(TAG, "SC2 is built in but has no crypto backend yet; SC2 "
                       "and pairing stay off");
         return;
@@ -79,8 +111,7 @@ void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN])
     osdp_pd_set_osdp3_crypto(pd, link);
     osdp_pd_set_osdp3_cuid(pd, cuid);
 
-    uint8_t scbk[SC2_KEY_LEN];
-    switch (sc_key_load_sc2(scbk)) {
+    switch (s_key) {
     case SC_KEY_LOADED:
         osdp_pd_set_osdp3_scbk(pd, scbk);
         ESP_LOGI(TAG, "SC2: paired key loaded (%s)",
@@ -89,6 +120,18 @@ void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN])
         break;
 
     case SC_KEY_NONE:
+#if CONFIG_OPENREADER_SC2_DENY_REPAIR
+        /* The library's own check only looks for an SC2 key, so a reader
+         * keyed over SC1 would still pair with anyone. */
+        if (sc1_keyed) {
+            ESP_LOGI(TAG, "SC2: not paired, and refusing to pair because "
+                          "an SC1 key is stored. Hold the key-reset button "
+                          "to allow it.");
+            return;
+        }
+#else
+        (void)sc1_keyed;
+#endif
         ESP_LOGW(TAG, "SC2: not paired yet; waiting for an ACU to pair");
         break;
 

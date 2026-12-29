@@ -75,7 +75,7 @@ Everything tunable lives under `OpenReader` in `menuconfig`:
 | Key reset hold time | 10000 ms | How long the button must be held, continuously |
 | OSDP Secure Channel 2 with PQC pairing | off | Experimental. See [Secure Channel 2](#secure-channel-2-and-pqc-pairing-experimental) |
 | OSDP task stack size | 32768 B | SC2 only. Pairing's ML-DSA signing runs on this task |
-| Refuse to pair again once paired | on | SC2 only. The key reset reopens pairing |
+| Refuse to pair once keyed | on | SC2 only. Applies to a reader keyed over SC1 as well. The key reset reopens pairing |
 | Reader face on the LCD | on | The link and card panels; owns hardware SPI2 when built |
 | Blank the screen when idle | on | Backlight off and the panel asleep once the face stops changing |
 | Blank the screen after | 30000 ms | Measured from the last change to the face, not the last card read |
@@ -505,6 +505,11 @@ A build without SC2 needs neither wolfSSL nor the credential, and
   `CONFIG_OPENREADER_SC2_DENY_REPAIR` on, the default, any later pairing is
   refused, so nothing else on the bus can replace the key. Holding the
   key-reset button clears it and opens pairing again.
+- **Being keyed on one channel closes the other.** A paired reader stops
+  answering SCBK-D, so nobody can open an SC1 session on the published key.
+  A reader keyed over SC1 refuses pairing, unless
+  `CONFIG_OPENREADER_SC2_DENY_REPAIR` is off. To move a reader from SC1 to
+  SC2, hold the key-reset button first, then pair.
 - **The paired key is stored like the SC1 key:** in NVS, wrapped under the
   eFuse HMAC key if one is burned. The reader saves it before telling the ACU
   that pairing succeeded, so a pairing the ACU believes in always survives a

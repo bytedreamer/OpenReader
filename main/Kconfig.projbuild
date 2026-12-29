@@ -139,7 +139,7 @@ menu "OpenReader"
             reports how much stack was never used, and trim to fit.
 
     config OPENREADER_SC2_DENY_REPAIR
-        bool "Refuse to pair again once paired"
+        bool "Refuse to pair once keyed"
         depends on OPENREADER_SC2
         default y
         help
@@ -147,6 +147,10 @@ menu "OpenReader"
             later pairing attempts are refused, so no other device on the
             bus can replace that key. This is SC2's equivalent of SC1
             refusing SCBK-D once keyed.
+
+            A reader keyed over SC1 refuses pairing too. Otherwise anyone
+            able to pair could open a session of their own on it. Moving a
+            reader from SC1 to SC2 therefore needs the key reset.
 
             The library defaults to allowing re-pairing, on the grounds that
             anything able to pair already holds a certificate the reader
