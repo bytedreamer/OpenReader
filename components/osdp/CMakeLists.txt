@@ -36,21 +36,23 @@ file(GLOB OSDP_SRCS
     "${OSDP_DIR}/core/src/commands/*.c"
     "${OSDP_DIR}/core/src/replies/*.c"
     "${OSDP_DIR}/core/src/sc/*.c"
-    "${OSDP_DIR}/core/src/sc2/*.c"
+    "${OSDP_DIR}/core/src/osdp3/*.c"
     "${OSDP_DIR}/core/src/pair/*.c"
     "${OSDP_DIR}/pd/src/*.c")
 
 set(OSDP_INCLUDE_DIRS "${OSDP_DIR}/core/include" "${OSDP_DIR}/pd/include")
 
-# SC2 and pairing need crypto the core leaves to the application. It comes
-# from the library's ports/wolfcrypt binding, compiled here rather than in
-# main because it ships with the library. The port directory is globbed, so
-# files added to it upstream are picked up without editing this list.
+# SC2 (OSDP 3 in the library) and pairing need crypto the core leaves to the
+# application. It comes from the library's ports/wolfcrypt binding, compiled
+# here rather than in main because it ships with the library. The port
+# directory is globbed, so files added to it upstream are picked up without
+# editing this list.
 if(CONFIG_OPENREADER_SC2)
-    if(NOT EXISTS "${OSDP_DIR}/core/include/osdp/osdp_sc2_crypto.h")
+    if(NOT EXISTS "${OSDP_DIR}/core/include/osdp/osdp3_crypto.h")
         message(FATAL_ERROR
-            "OPENREADER_SC2 is on, but '${OSDP_DIR}' has no SC2. Point "
-            "OSDP_EMBEDDED_DIR at a checkout of feature/osdp-sc2.")
+            "OPENREADER_SC2 is on, but '${OSDP_DIR}' has no OSDP 3, the "
+            "library's name for SC2. Point OSDP_EMBEDDED_DIR at a checkout "
+            "of feature/osdp3.")
     endif()
     if(NOT EXISTS "${OSDP_DIR}/ports/wolfcrypt/osdp_pair_wolfcrypt.h")
         message(FATAL_ERROR

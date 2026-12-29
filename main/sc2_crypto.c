@@ -1,14 +1,14 @@
 #include "sc2_crypto.h"
 
 #include "osdp_pair_wolfcrypt.h"   /* OSDP-Embedded ports/wolfcrypt */
-#include "osdp_sc2_wolfcrypt.h"
+#include "osdp3_wolfcrypt.h"
 
 /* KMAC256 comes from wolfCrypt too, through the port. That needs wolfSSL
  * 5.9.4 or later with WOLFSSL_KMAC (see components/wolfssl), and an
- * OSDP-Embedded new enough to bind it (932e80c). An older port doesn't
+ * OSDP-Embedded new enough to bind it. An older port doesn't
  * define the flag at all, which #if reads as 0. */
-#if !OSDP_SC2_WOLFCRYPT_HAS_KMAC
-#error "The wolfCrypt SC2 port has no KMAC256: wolfSSL must be 5.9.4+ with WOLFSSL_KMAC, and OSDP-Embedded at 932e80c or later"
+#if !OSDP3_WOLFCRYPT_HAS_KMAC
+#error "The wolfCrypt SC2 port has no KMAC256: wolfSSL must be 5.9.4+ with WOLFSSL_KMAC, and OSDP-Embedded on feature/osdp3"
 #endif
 
 #include "esp_log.h"
@@ -20,10 +20,10 @@ static const char *TAG = "sc2_crypto";
 
 /* wolfCrypt state for each vtable. Static because the pairing one is several
  * KB, and both must outlive the PD they are bound to, which is forever. */
-static osdp_sc2_wolfcrypt_t  s_sc2_ctx;
+static osdp3_wolfcrypt_t  s_sc2_ctx;
 static osdp_pair_wolfcrypt_t s_pair_ctx;
 
-static osdp_sc2_crypto_t  s_sc2;
+static osdp3_crypto_t  s_sc2;
 static osdp_pair_crypto_t s_pair;
 
 /* ---- Randomness ----------------------------------------------------------
@@ -53,7 +53,7 @@ static osdp_status_t pair_rand(void *user, uint8_t *out, size_t len)
 
 /* ---- Vtables -------------------------------------------------------------- */
 
-const osdp_sc2_crypto_t *sc2_crypto_link(void)
+const osdp3_crypto_t *sc2_crypto_link(void)
 {
     static bool ready;
     if (ready) {
@@ -63,7 +63,7 @@ const osdp_sc2_crypto_t *sc2_crypto_link(void)
     /* The port fills in AES-256-GCM, the AES-256 block, KMAC256 and `user`.
      * Randomness is ours, and ignores `user`, so the port's context pointer
      * there is left alone. */
-    if (osdp_sc2_wolfcrypt_aes256(&s_sc2_ctx, &s_sc2) != OSDP_OK) {
+    if (osdp3_wolfcrypt_aes256(&s_sc2_ctx, &s_sc2) != OSDP_OK) {
         ESP_LOGE(TAG, "wolfCrypt AES-256 setup failed");
         return NULL;
     }

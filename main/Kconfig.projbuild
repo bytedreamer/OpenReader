@@ -112,8 +112,8 @@ menu "OpenReader"
             KMAC256; components/wolfssl says where it looks. No other build
             needs wolfSSL.
 
-            Experimental: SC2 and pairing exist only on OSDP-Embedded's
-            feature/osdp-sc2 branch, so point OSDP_EMBEDDED_DIR at a
+            Experimental: OSDP-Embedded calls this OSDP 3, and it exists only
+            on the feature/osdp3 branch, so point OSDP_EMBEDDED_DIR at a
             checkout of it.
 
     config OPENREADER_OSDP_TASK_STACK

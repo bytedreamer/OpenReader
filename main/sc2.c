@@ -68,40 +68,21 @@ static bool on_paired(void                   *user,
     return true;
 }
 
-void sc2_reconcile(osdp_pd_t *pd)
+void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN])
 {
-    uint8_t scbk[SC2_KEY_LEN];
-    if (sc_key_load_sc2(scbk) == SC_KEY_LOADED) {
-        osdp_pd_set_sc2_scbk(pd, scbk);
-        ESP_LOGW(TAG, "restored the stored SC2 key after a refused "
-                      "osdp_KEYSET");
-    } else {
-        /* Nothing usable is stored, so the PD must not hold a key it would
-         * handshake on. There is no setter for clearing it, so this writes
-         * the public struct directly, as osdp_reader.c does for SC1. */
-        pd->sc2.scbk_set = false;
-        memset(pd->sc2.scbk, 0, sizeof(pd->sc2.scbk));
-        ESP_LOGW(TAG, "cleared the rotated SC2 key after a refused "
-                      "osdp_KEYSET; nothing is stored");
-    }
-    memset(scbk, 0, sizeof(scbk));
-}
-
-void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP_SC2_CUID_LEN])
-{
-    const osdp_sc2_crypto_t *link = sc2_crypto_link();
+    const osdp3_crypto_t *link = sc2_crypto_link();
     if (link == NULL) {
         ESP_LOGE(TAG, "SC2 is built in but has no crypto backend yet; SC2 "
                       "and pairing stay off");
         return;
     }
-    osdp_pd_set_sc2_crypto(pd, link);
-    osdp_pd_set_sc2_cuid(pd, cuid);
+    osdp_pd_set_osdp3_crypto(pd, link);
+    osdp_pd_set_osdp3_cuid(pd, cuid);
 
     uint8_t scbk[SC2_KEY_LEN];
     switch (sc_key_load_sc2(scbk)) {
     case SC_KEY_LOADED:
-        osdp_pd_set_sc2_scbk(pd, scbk);
+        osdp_pd_set_osdp3_scbk(pd, scbk);
         ESP_LOGI(TAG, "SC2: paired key loaded (%s)",
                  sc_key_protection() == SC_KEY_PROT_EFUSE
                      ? "eFuse-wrapped" : "stored in the clear");
@@ -135,7 +116,15 @@ void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP_SC2_CUID_LEN])
         .cert     = osdp_pair_device_cert,
         .cert_len = sizeof(osdp_pair_device_cert),
     };
-    const osdp_pair_trust_t trust = { .ca_pubkey = osdp_pair_ca_pk };
+    /* The name and key identifier make the ACU's certificate name this CA as
+     * its issuer, as well as carry its signature. */
+    const osdp_pair_trust_t trust = {
+        .ca_pubkey     = osdp_pair_ca_pk,
+        .ca_name       = osdp_pair_ca_name,
+        .ca_name_len   = sizeof(osdp_pair_ca_name),
+        .ca_key_id     = osdp_pair_ca_key_id,
+        .ca_key_id_len = sizeof(osdp_pair_ca_key_id),
+    };
 
     osdp_pd_pair_init(&s_pair, pair_crypto, &local, &trust);
     osdp_pd_pair_set_established_handler(&s_pair, on_paired, NULL);

@@ -2,7 +2,7 @@
 
 #include "osdp/osdp_sc.h"       /* OSDP_SC_KEY_LEN — checked against ours */
 #if CONFIG_OPENREADER_SC2
-#include "osdp/osdp_sc2.h"      /* OSDP_SC2_KEY_LEN — likewise */
+#include "osdp/osdp3.h"      /* OSDP3_KEY_LEN — likewise */
 #endif
 
 #include "esp_efuse.h"
@@ -73,9 +73,9 @@ _Static_assert(SC_KEY_LEN == OSDP_SC_KEY_LEN,
                "sc_key.h's SC_KEY_LEN has drifted from the library's "
                "OSDP_SC_KEY_LEN");
 #if CONFIG_OPENREADER_SC2
-_Static_assert(SC2_KEY_LEN == OSDP_SC2_KEY_LEN,
+_Static_assert(SC2_KEY_LEN == OSDP3_KEY_LEN,
                "sc_key.h's SC2_KEY_LEN has drifted from the library's "
-               "OSDP_SC2_KEY_LEN");
+               "OSDP3_KEY_LEN");
 _Static_assert(SC2_KEY_LEN <= KEY_MAX, "KEY_MAX no longer fits SC2's key");
 #endif
 _Static_assert(SC_KEY_LEN <= KEY_MAX, "KEY_MAX no longer fits SC1's key");

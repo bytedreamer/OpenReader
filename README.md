@@ -438,15 +438,15 @@ with ML-DSA-44 and agree a key with ML-KEM-768, so the key never crosses the
 wire.
 
 This is experimental. SC2 and pairing exist only on OSDP-Embedded's
-`feature/osdp-sc2` branch, and the credentials below are demonstration
-material.
+`feature/osdp3` branch, and the credentials below are demonstration material.
+That library now calls SC2 **OSDP 3**, so its API and docs use that name. This
+firmware's options and logs still say SC2.
 
 ### Building it
 
 You need three things beyond a normal build:
 
-1. **OSDP-Embedded at `feature/osdp-sc2`**, commit `932e80c` or later. That
-   commit adds the wolfCrypt SC2 and pairing port, with KMAC256. Point
+1. **OSDP-Embedded at `feature/osdp3`**, commit `0d4e8fc` or later. Point
    `OSDP_EMBEDDED_DIR` at that checkout.
 2. **wolfSSL v5.9.4-stable or later**, as a sibling `wolfssl` directory or
    wherever `WOLFSSL_ROOT` points. 5.9.4 is the first release with KMAC256.
@@ -467,7 +467,11 @@ You need three things beyond a normal build:
        --manufacturer "Z-bit Systems" --model OpenReader \
        --serial 00000001 --device-seed 0x81
    ```
-   The build stops and prints this command if the file is missing.
+   The build stops and prints this command if the file is missing. Run it
+   again if yours dates from before pairing moved to X.509 certificates: a
+   file without `osdp_pair_ca_name` in it does not compile. The same serial
+   and seed give the same key pair. The ACU has to be on X.509 too, which for
+   OSDP.Net means its `feature/osdp3` branch.
 
 Then build in a directory of its own, so the SC2 settings never touch your
 normal `sdkconfig`. `sdkconfig.sc2` turns SC2 on:
@@ -477,6 +481,20 @@ $env:OSDP_EMBEDDED_DIR = "..\OSDP-Embedded-sc2"
 idf.py -B build-sc2 -D SDKCONFIG=build-sc2/sdkconfig `
        -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.sc2" build flash
 ```
+
+That build starts from the defaults, not from your `sdkconfig`, so anything
+you set for your board is missing from it until you say so again. A fitted
+buzzer is the one you notice: the reader stays silent and `osdp_CAP` reports
+no audible output. Put what your board has in `sdkconfig.local`, which git
+ignores, and add it to the end of the `SDKCONFIG_DEFAULTS` list:
+
+```
+CONFIG_OPENREADER_BUZZER=y
+CONFIG_OPENREADER_TAMPER=y
+```
+
+`SDKCONFIG_DEFAULTS` only fills in a new `sdkconfig`. For a build directory
+that already has one, delete `build-sc2/sdkconfig` first or use `menuconfig`.
 
 A build without SC2 needs neither wolfSSL nor the credential, and
 `components/wolfssl` compiles to nothing.
@@ -503,7 +521,8 @@ A build without SC2 needs neither wolfSSL nor the credential, and
 ### On the bench
 
 Measured with [OSDP-SC2-Benchmark](../OSDP-SC2-Benchmark) against this board
-at 38400 baud, with OSDP.Net as the ACU:
+at 38400 baud, with OSDP.Net as the ACU. This was before pairing moved to
+X.509 certificates, which are about 175 bytes larger:
 
 | | Result | Median |
 | - | - | - |

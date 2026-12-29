@@ -90,7 +90,7 @@
 #define SC_KEY_LEN 16U
 
 /* SC2's SCBK is AES-256, and pairing is what produces it. Checked against
- * OSDP_SC2_KEY_LEN the same way. */
+ * OSDP3_KEY_LEN the same way. */
 #define SC2_KEY_LEN 32U
 
 typedef enum {

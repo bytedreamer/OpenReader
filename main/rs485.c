@@ -4,6 +4,7 @@
 #include "freertos/FreeRTOS.h"   /* pdMS_TO_TICKS — do not rely on uart.h
                                   * pulling this in transitively */
 #include "driver/uart.h"
+#include "esp_rom_sys.h"          /* esp_rom_delay_us */
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
@@ -30,6 +31,13 @@ static size_t s_echo_pending;
  * much as one on a bench, and two counters cost nothing. */
 static uint32_t s_rx_bytes;
 static uint32_t s_tx_bytes;
+
+/* Spec 5.7 wants two character times of silence before a device drives the
+ * line. The library leaves that to the transport: it answers in the same
+ * tick that completes a command, and a command whose length is a multiple of
+ * the RX threshold below is delivered with no idle time behind it at all. */
+static uint32_t s_idle_us;
+static int64_t  s_last_rx_us;
 
 /* The first bytes ever seen, kept verbatim. Counted separately from
  * s_rx_bytes because it is a one-shot snapshot, not a running window —
@@ -99,6 +107,9 @@ esp_err_t rs485_init(int baud)
         return err;
     }
 
+    /* 20 bit times at 8-N-1, rounded up. */
+    s_idle_us = (20U * 1000000U + (uint32_t)baud - 1U) / (uint32_t)baud;
+
     ESP_LOGI(TAG, "UART%d up at %d baud (TX=%d RX=%d)",
              BOARD_RS485_UART, baud, BOARD_RS485_TX, BOARD_RS485_RX);
     return ESP_OK;
@@ -115,6 +126,10 @@ static int rs485_read(void *user, uint8_t *buf, size_t cap)
     if (n <= 0) {
         return 0;
     }
+
+    /* Later than the last byte really arrived, never earlier, so the wait in
+     * rs485_write() can only err on the long side. */
+    s_last_rx_us = esp_timer_get_time();
 
     /* Counted before echo suppression, deliberately: this is the wire-level
      * question of whether anything at all is arriving on the pin, which is
@@ -152,6 +167,13 @@ static int rs485_read(void *user, uint8_t *buf, size_t cap)
 static int rs485_write(void *user, const uint8_t *buf, size_t len)
 {
     (void)user;
+
+    /* Usually already spent. When it is not, this is at most 2.1 ms at 9600
+     * baud and 0.5 ms at 38400. */
+    const int64_t quiet_us = esp_timer_get_time() - s_last_rx_us;
+    if (quiet_us < (int64_t)s_idle_us) {
+        esp_rom_delay_us((uint32_t)((int64_t)s_idle_us - quiet_us));
+    }
 
     int written = uart_write_bytes(BOARD_RS485_UART, buf, len);
     if (written < 0) {

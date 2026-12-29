@@ -112,30 +112,6 @@ typedef enum {
 
 static sc_mode_t s_sc_mode = SC_MODE_OFF;
 
-#if CONFIG_OPENREADER_SECURE_CHANNEL
-/* Set when an osdp_KEYSET was refused but the library rotated its in-RAM
- * SCBK regardless, leaving the key the PD would handshake on and the key in
- * flash disagreeing. Cleared by reconcile_scbk() on the next tick.
- *
- * The divergence is a property of the library as it stands, not of anything
- * this file does. osdp_pd_internal_dispatch applies the rotation whenever
- * the dispatch outcome is SEND, and a NAK is a perfectly good thing to send
- * — so a handler that refuses a KEYSET still gets its key rotated
- * underneath it, and the wire says one thing while the PD believes another.
- * PD_GUIDE.md documents the opposite ("the PD NAKs and nothing rotates"),
- * which is what the behaviour should be; until it is, this cleans up.
- *
- * It only fires on a failed flash write, which is rare enough that a
- * reconciliation one tick later is a better trade than holding a second copy
- * of the key in this module purely to be able to put it back synchronously. */
-static bool s_keyset_diverged;
-
-#if CONFIG_OPENREADER_SC2
-/* The same, for an SC2 osdp_KEYSET. Cleared by sc2_reconcile(). */
-static bool s_sc2_keyset_diverged;
-#endif
-#endif
-
 /* ---- Identity ----------------------------------------------------------- */
 
 static void build_pdid(osdp_pdid_t *id)
@@ -374,11 +350,10 @@ static bool build_cuid(uint8_t cuid[OSDP_SC_CUID_LEN])
 
 /* Withdraw SCBK-D, so a keyed reader stops answering the published key.
  *
- * This reaches into the library's context instead of calling a setter,
- * because there is no setter for it: osdp_pd_set_sc_scbk_d installs a key
- * and nothing removes one. The struct is a public, documented type in
- * osdp_pd.h — not an opaque handle — so the write is defined behaviour, but
- * it is still a gap in the API rather than an intended use of it.
+ * OSDP-Embedded's main now refuses SCBK-D by itself once the PD holds an
+ * SCBK, and has osdp_pd_clear_sc_scbk_d() for this (1bc37f3). feature/osdp3,
+ * which the SC2 build uses, has neither yet, so this still writes the public
+ * struct directly. Once that branch has the commit, call the setter instead.
  *
  * It matters at exactly one moment and it matters a great deal. When an
  * osdp_KEYSET lands, the spec leaves the live session running and the ACU
@@ -469,45 +444,10 @@ static void bind_sc(void)
     /* SC2 has its own key and its own policy for getting one, and it runs
      * whatever state SC1 is in: the ACU chooses which channel to open. It
      * shares the cUID, which is the PD's identity, not SC1's. */
-    _Static_assert(OSDP_SC2_CUID_LEN == OSDP_SC_CUID_LEN,
+    _Static_assert(OSDP3_CUID_LEN == OSDP_SC_CUID_LEN,
                    "SC1 and SC2 no longer agree on the cUID length");
     sc2_bind(&s_pd, cuid);
 #endif
-}
-
-/* Put the PD's in-RAM SCBK back in step with what is actually stored.
- *
- * Called from the tick loop after a refused osdp_KEYSET — see
- * s_keyset_diverged for why one can be refused and rotated at the same time.
- * The store is the source of truth, always: what survives a power cycle is
- * what the reader is, and anything in RAM that disagrees is the thing that
- * is wrong.
- *
- * Restoring after the fact rather than preventing the rotation is safe
- * because the rotation only affects the NEXT handshake. Any live session
- * keeps running on session keys already derived, and the ACU cannot start a
- * new handshake between the NAK going out and this running one tick later —
- * that would take a round trip, and this is a millisecond away. */
-static void reconcile_scbk(void)
-{
-    uint8_t scbk[SC_KEY_LEN];
-    const sc_key_state_t stored = sc_key_load(scbk);
-
-    if (stored == SC_KEY_LOADED) {
-        osdp_pd_set_sc_scbk(&s_pd, scbk);
-        ESP_LOGW(TAG, "restored the stored SCBK after a refused osdp_KEYSET");
-    } else {
-        /* Nothing usable is stored, so the PD must not be holding a key it
-         * would handshake on. Clearing the flag is the same reach past the
-         * API as withdraw_scbk_d(), and for the same missing setter. */
-        s_pd.sc.scbk_set = false;
-        memset(s_pd.sc.scbk, 0, sizeof(s_pd.sc.scbk));
-        ESP_LOGW(TAG, "cleared the rotated SCBK after a refused osdp_KEYSET; "
-                      "nothing is stored");
-    }
-
-    memset(scbk, 0, sizeof(scbk));
-    s_keyset_diverged = false;
 }
 #endif /* CONFIG_OPENREADER_SECURE_CHANNEL */
 
@@ -630,8 +570,9 @@ static osdp_status_t command_handler(void *user, uint8_t code,
          * So the write to flash happens first and its result decides the
          * reply. Nothing is ACKed that is not already stored.
          *
-         * Same validation the library will apply, in the same order, so this
-         * never persists a key the library is then going to reject. */
+         * The library has already refused a key it cannot use before calling
+         * this. The checks below repeat that, because what they guard is a
+         * write to flash. */
         {
             osdp_keyset_cmd_t ks;
             const bool decoded = osdp_keyset_decode(payload, len, &ks) == OSDP_OK;
@@ -644,11 +585,11 @@ static osdp_status_t command_handler(void *user, uint8_t code,
              * while an SC2 session is up. Each key goes to its own slot, and
              * one that doesn't match the session it arrived on is refused
              * before anything is stored. */
-            const bool over_sc2 = osdp_pd_sc2_established(&s_pd);
+            const bool over_sc2 = osdp_pd_osdp3_established(&s_pd);
             if (over_sc2) {
                 if (!decoded ||
                     ks.key_type   != OSDP_KEYSET_KEY_TYPE_SCBK_AES256 ||
-                    ks.key_length != OSDP_SC2_KEY_LEN ||
+                    ks.key_length != OSDP3_KEY_LEN ||
                     ks.key_data   == NULL) {
                     ESP_LOGW(TAG, "osdp_KEYSET over SC2 rejected: not a "
                                   "32-byte AES-256 SCBK");
@@ -656,9 +597,7 @@ static osdp_status_t command_handler(void *user, uint8_t code,
                 }
                 if (sc_key_store_sc2(ks.key_data) != ESP_OK) {
                     /* As for SC1 below: refuse rather than ACK a key that
-                     * won't survive a reboot, and undo the library's
-                     * rotation of its RAM copy on the next tick. */
-                    s_sc2_keyset_diverged = true;
+                     * won't survive a reboot. */
                     return OSDP_ERR_INVALID_ARG;
                 }
                 ESP_LOGI(TAG, "osdp_KEYSET over SC2 applied and stored; the "
@@ -685,10 +624,9 @@ static osdp_status_t command_handler(void *user, uint8_t code,
 
             if (sc_key_store(ks.key_data) != ESP_OK) {
                 /* The flash write failed. Refuse the rotation rather than
-                 * ACK a key that will not survive the next reboot — and see
-                 * s_keyset_diverged, which cleans up after the library
-                 * having rotated its RAM copy anyway. */
-                s_keyset_diverged = true;
+                 * ACK a key that will not survive the next reboot. The
+                 * library rotates only on an ACK, so the PD keeps the key it
+                 * had, which is also the one in flash. */
                 return OSDP_ERR_INVALID_ARG;
             }
 
@@ -1090,7 +1028,7 @@ static display_sc_t secure_state(void)
 #if CONFIG_OPENREADER_SC2
     /* An SC2 session is always on a paired key, never a published one, so
      * it is secure whatever SC1's key state is. */
-    if (osdp_pd_sc2_established(&s_pd)) {
+    if (osdp_pd_osdp3_established(&s_pd)) {
         return DISPLAY_SC_ACTIVE;
     }
 #endif
@@ -1203,21 +1141,6 @@ void osdp_reader_run(void)
     for (;;) {
         osdp_pd_tick(&s_pd);
         drain_card_queue();
-
-#if CONFIG_OPENREADER_SECURE_CHANNEL
-        /* Immediately after the tick that dispatched the refused osdp_KEYSET,
-         * and before anything else can observe the PD holding a key that is
-         * not the stored one. */
-        if (s_keyset_diverged) {
-            reconcile_scbk();
-        }
-#if CONFIG_OPENREADER_SC2
-        if (s_sc2_keyset_diverged) {
-            sc2_reconcile(&s_pd);
-            s_sc2_keyset_diverged = false;
-        }
-#endif
-#endif
 
 #if CONFIG_OPENREADER_KEY_RESET
         show_key_reset_progress();

@@ -1,5 +1,8 @@
 /* OSDP Secure Channel 2 and the PQC pairing that keys it.
  *
+ * OSDP-Embedded has renamed this OSDP 3, so its API is osdp3_*. This firmware
+ * still says SC2 in its options, file names and logs.
+ *
  * SC2 runs alongside SC1, not instead of it: the ACU chooses by the
  * Security Control Block it sends. What SC2 changes is where the key comes
  * from. SC1's comes from osdp_KEYSET, sent over a session that starts on
@@ -31,13 +34,6 @@
 /* Bind SC2 and, if this build can, pairing. `cuid` is the PD's cUID, the
  * same eight bytes SC1 uses. Call after the SC1 setup, which turns on the
  * entropy source. */
-void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP_SC2_CUID_LEN]);
-
-/* Put the PD's in-RAM SC2 key back in step with flash, after an SC2
- * osdp_KEYSET this reader refused. The library rotates its RAM copy even
- * when the handler NAKs, so a refusal leaves RAM holding a key the reader
- * won't have after a power cycle. Call from the OSDP task, on the tick after
- * the refusal; osdp_reader.c does. */
-void sc2_reconcile(osdp_pd_t *pd);
+void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN]);
 
 #endif /* SC2_H */

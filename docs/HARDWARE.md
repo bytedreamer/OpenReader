@@ -650,6 +650,7 @@ logs the read as it hands it to the OSDP task.
 | Card reads on the bench, not in the enclosure | Metal near the antenna, or the RC522 mounted too far behind a thick faceplate |
 | PKOC card reports its UID instead of a credential | The applet did not answer SELECT, or the card was withdrawn mid-transaction — a PKOC exchange is several round trips and a signature long, so hold the card still. `idf.py monitor` at debug level says which |
 | LEAF card reports nothing at all | The log says which: the card left the field too soon, its certificate is from a CA this reader does not trust (a test card, unless its root is configured), or it could not prove it holds its key. None of these falls back to the UID |
+| Buzzer fitted, but the panel says there is no audible output | The firmware was built without the buzzer option. A build directory with its own `sdkconfig`, such as the SC2 one, does not inherit yours — see the README |
 | PKOC card reports nothing at all | Either the signature failed to verify, which is logged as a warning and is never fallen back from, or this is a PKOC-only build and the card has no applet |
 | ESP32-C6 resets when the bus is connected | The 5 V TXD reached a GPIO — check §4. The pin may already be damaged |
 | Reads work, but the panel never sees the card | The PD went offline between the read and the next poll; queued credentials are discarded on a comms loss by design (spec 7.11/7.12) |
