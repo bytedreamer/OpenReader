@@ -34,7 +34,7 @@ remain the authority; the drawing follows them.
 | - | - |
 | MCU | Waveshare ESP32-C6-LCD-1.47 (RISC-V, 160 MHz, 512 KB SRAM, 4 MB flash) |
 | Bus | DSD TECH SH-U12, MAX13487 auto-direction RS-485 transceiver |
-| Credential | SunFounder RC522 (MFRC522), ISO/IEC 14443-A over SPI — UIDs and PKOC |
+| Credential | SunFounder RC522 (MFRC522), ISO/IEC 14443-A over SPI — UIDs, PKOC and LEAF Verified |
 | Reader LED | The board's onboard WS2812, driven by the ACU's `osdp_LED` |
 
 ## Building
@@ -46,7 +46,8 @@ Needs [ESP-IDF](https://docs.espressif.com/projects/esp-idf/en/stable/esp32c6/ge
 git clone <this repo>
 # Libraries are expected as sibling directories by default:
 #   <parent>/OSDP-Embedded    the PD protocol stack
-#   <parent>/AsymCred         PKOC — only needed if PKOC is built
+#   <parent>/AsymCred         PKOC and LEAF Verified — LEAF needs its
+#                             feature/leaf-verified branch
 #   <parent>/wolfssl          SC2 only — see "Secure Channel 2" below
 #   <parent>/OpenReader
 # Point elsewhere with:
@@ -82,8 +83,10 @@ Everything tunable lives under `OpenReader` in `menuconfig`:
 | PKOC credentials | on | Needs the AsymCred checkout. Off leaves a UID-only reader |
 | PKOC credential width | 256-bit | Must match how the credential was enrolled. See below |
 | Verify the card's signature | on | Leave it on. Off is for enrolment and the bench |
-| Report the UID with no applet | on | Off makes a PKOC-only door |
+| Report the UID with no PKOC or LEAF credential | on | Off makes a door for proven credentials only |
 | PKOC site / location identifier | zeros | Sent in AUTHENTICATE; the card need not act on it |
+| LEAF Verified credentials | on | Needs AsymCred's `feature/leaf-verified` branch. See [LEAF Verified](#leaf-verified) |
+| LEAF test root public key | empty | Accepts test cards you issued yourself. Bench only |
 | How the RC522 is clocked | bit-banged | Software SPI, so the panel keeps SPI2. See below |
 | Audible output | off | An active sounder on GPIO5. Enabling it also makes `osdp_CAP` claim one |
 | Enclosure tamper switch | off | A normally-open switch on GPIO4 that closes when the box is opened. Leave off until one is wired |
@@ -122,8 +125,12 @@ main.c            three tasks: OSDP service, RC522 polling, LCD repaint
 ├── rc522.c       MFRC522 driver. 14443-3 (REQA, anticollision, SELECT, UID)
 │                 and 14443-4 ISO-DEP (RATS, chaining, WTX) for APDUs.
 │                 Hardware SPI2 or bit-banged, chosen at one seam
-├── pkoc.c        the PKOC join: mbedTLS crypto, reader identity, one
-│                 transaction from card to verified credential
+├── leaf.c        the LEAF Verified join: trust anchors, one transaction
+│                 from card to verified Open ID
+├── pkoc.c        the PKOC join: reader identity, one transaction from
+│                 card to verified credential
+├── asym_port.c   what both need: mbedTLS crypto and the APDU transport
+├── entropy.c     the entropy source behind every nonce
 ├── credential.c  what was read, in the shape the rest of the reader wants
 ├── tamper.c      the enclosure switch on GP4, debounced
 ├── osdp_reader.c the PD: identity, capabilities, handlers, event queue
@@ -131,7 +138,7 @@ main.c            three tasks: OSDP service, RC522 polling, LCD repaint
 └── status_led.c  the WS2812, driven by osdp_LED (or by link state offline)
 
 components/osdp/      wraps the OSDP-Embedded C sources as an IDF component
-components/asymcred/  the same, for AsymCred's PKOC library
+components/asymcred/  the same, for AsymCred's PKOC and LEAF libraries
 ```
 
 Two design rules hold the concurrency together:
@@ -215,9 +222,10 @@ failed proof into a successful read.
 
 A card with no PKOC applet is different, and is treated differently: it is an
 ordinary badge and its UID is reported as before. Turn off **Report the UID
-when a card has no PKOC applet** for a PKOC-only door — the stricter setting,
-and the defensible one if the panel would accept both, since a door that
-takes either is only as strong as the weaker.
+when a card has no PKOC or LEAF credential** for a door that takes proven
+credentials only — the stricter setting, and the defensible one if the panel
+would accept both, since a door that takes either is only as strong as the
+weaker.
 
 ### Credential width
 
@@ -247,7 +255,7 @@ protocol exists to prevent.
 
 `esp_random()` is a true random number generator only while the RF subsystem
 is running, and this firmware never brings up Wi-Fi or Bluetooth. So
-`pkoc_init()` calls `bootloader_random_enable()`, which is ESP-IDF's answer
+`entropy.c` calls `bootloader_random_enable()`, which is ESP-IDF's answer
 for precisely this case: it enables the SAR-ADC entropy source. Nothing here
 uses the ADC, so it stays on for the life of the device. If you add anything
 that does use the ADC, this is the line to revisit — the two cannot run at
@@ -260,7 +268,7 @@ which lands somewhere in the low hundreds of milliseconds — most of it the
 card's own arithmetic, announced with S(WTX) blocks the reader honours. It
 runs on the card task at priority 5, so the OSDP task preempts all of it and
 the bus never waits. The card task's stack is doubled to 8 KB in a PKOC
-build; that is where mbedTLS's elliptic curve code goes.
+or LEAF build; that is where mbedTLS's elliptic curve code goes.
 
 ### Cards
 
@@ -268,6 +276,51 @@ The PKOC applet is an open standard, so any card carrying one works. If you
 have none, AsymCred ships the card half too — a JavaCard applet under
 `card/`, Apache-2.0 licensed, with a prebuilt CAP file. Load it onto a blank
 JavaCard and both ends of this exchange come from the same repository.
+
+## LEAF Verified
+
+LEAF Verified is the LEAF Community's asymmetric credential, carried on NXP
+MIFARE DUOX cards. Like PKOC, the card signs a challenge from the reader with
+a P-256 key that never leaves it. Unlike PKOC, the key is not the credential.
+The card also holds an X.509 certificate signed by the LEAF CA, and the
+credential is the **Open ID** that certificate names.
+
+So two signatures have to verify before anything is reported: the CA's over
+the certificate, and the card's over the challenge. The certificate alone
+proves nothing, since anyone can read it off a card.
+
+The ACU receives **40 bits** in `osdp_RAW`: the Open ID in the W40-2 format
+the LEAF onboarding guide specifies, 38 bits with a parity bit at each end.
+
+Production cards need no configuration. The CA that signs them, NXP LEAF
+RootCAvE200, is built in. This is not LEAF Universal, the older symmetric
+scheme on DESFire, which this reader cannot read.
+
+| What the card does | What is reported |
+| ------------------ | ---------------- |
+| Proves itself | The 40-bit credential |
+| Has a certificate from a CA the reader does not trust | Nothing, and a warning in the log |
+| Fails to prove it holds the certified key | Nothing, and a warning in the log |
+| Leaves the field partway through | Nothing. Present it again |
+| Is not a LEAF Verified card | Tried as PKOC, then by UID |
+
+### Test cards
+
+[AsymCred](../AsymCred)'s `leaf-tool` and Cred-Bench can turn a JavaCard into
+a LEAF test card, issued under a test root you create. The reader refuses
+those until you put the root's public key in **LEAF test root public key**, as
+130 hex characters starting `04`. `leaf-tool init-ca` prints it, and this gets
+it from a root certificate:
+
+```bash
+openssl x509 -in root.pem -noout -pubkey | openssl ec -pubin -outform DER | tail -c 65 | xxd -p -c 65
+```
+
+Leave it empty on a door. Whoever holds the test root's private key can issue
+a card with any Open ID, and the ACU cannot tell it from a real one. The
+reader warns at every boot while it is set.
+
+A card with both applets is read as LEAF, which is always tried first.
 
 ## Secure Channel
 

@@ -23,6 +23,7 @@
 typedef enum {
     CREDENTIAL_UID = 0,   /* the ISO/IEC 14443-3 UID, off any card       */
     CREDENTIAL_PKOC,      /* derived from a PKOC public key              */
+    CREDENTIAL_LEAF,      /* the Open ID in a LEAF Verified certificate  */
 } credential_kind_t;
 
 typedef struct {
@@ -44,7 +45,7 @@ typedef struct {
  * terminator and returns the number of characters written. */
 size_t credential_hex(const credential_t *c, char *buf, size_t cap);
 
-/* "UID" or "PKOC", for a log line or a panel label. */
+/* "UID", "PKOC" or "LEAF", for a log line or a panel label. */
 const char *credential_kind_name(const credential_t *c);
 
 /* True when both describe the same read — same kind, same bits. Used to

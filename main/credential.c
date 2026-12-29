@@ -28,10 +28,11 @@ size_t credential_hex(const credential_t *c, char *buf, size_t cap)
 
 const char *credential_kind_name(const credential_t *c)
 {
-    if (c != NULL && c->kind == CREDENTIAL_PKOC) {
-        return "PKOC";
+    switch (c != NULL ? c->kind : CREDENTIAL_UID) {
+    case CREDENTIAL_PKOC: return "PKOC";
+    case CREDENTIAL_LEAF: return "LEAF";
+    default:              return "UID";
     }
-    return "UID";
 }
 
 bool credential_equal(const credential_t *a, const credential_t *b)

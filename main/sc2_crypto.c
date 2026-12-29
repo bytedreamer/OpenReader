@@ -31,10 +31,8 @@ static osdp_pair_crypto_t s_pair;
  * Both vtables draw from esp_fill_random, the same hardware RNG SC1 uses,
  * rather than from wolfCrypt's DRBG. The DRBG would need seeding from this
  * source anyway, and one source for every channel is one thing to get right.
- * It is a true RNG only while an entropy source is running. Nothing here
- * turns one on, because by the time sc2_bind() runs it already is:
- * pkoc_init() turns on the SAR-ADC source in a PKOC build, and
- * osdp_reader.c's bind_sc() does in one without PKOC.
+ * It is a true RNG only while an entropy source is running. bind_sc() in
+ * osdp_reader.c turns one on before it calls sc2_bind().
  *
  * Pairing needs randomness even with a provisioned key: the ML-KEM
  * encapsulation, and the 32 fresh bytes in every hedged ML-DSA signature. */

@@ -13,9 +13,9 @@
  * the signature verifies) and this module does not offer a way around it.
  *
  * The protocol work is AsymCred's, in the sibling repository; the card
- * transport is rc522.c's ISO-DEP layer. What lives here is the join: the
- * crypto primitives this board can supply, the reader's own identity, and
- * one function that turns a card sitting on the antenna into a credential.
+ * transport is rc522.c's ISO-DEP layer, and asym_port.c supplies the crypto.
+ * What lives here is the join: the reader's own identity, and one function
+ * that turns a card sitting on the antenna into a credential.
  */
 #ifndef PKOC_H
 #define PKOC_H
@@ -35,18 +35,15 @@
 #define PKOC_ERR_BAD_SIGNATURE (PKOC_ERR_BASE + 2)  /* it did not verify    */
 #define PKOC_ERR_TRANSACTION   (PKOC_ERR_BASE + 3)  /* exchange went wrong  */
 
-/* Bind the crypto primitives and read the reader identity out of Kconfig.
+/* Turn on the entropy source and read the reader identity out of Kconfig.
  * Call once, before any card is polled. Failure means the board cannot
  * supply something PKOC requires — an entropy source, most likely — and the
  * caller should carry on reading UIDs rather than not come up at all. */
 esp_err_t pkoc_init(void);
 
-/* Run one PKOC transaction against the card rc522_poll() just selected, and
- * derive the configured credential from the verified public key.
- *
- * Must be called with a card still selected and before rc522_release(). The
- * caller should check rc522_uid_is_iso14443_4() first: a card that does not
- * speak ISO-DEP costs a RATS timeout to discover here.
+/* Run one PKOC transaction against the card rc522_iso_dep_activate() just
+ * brought up, and derive the configured credential from the verified public
+ * key. Must be called before rc522_release().
  *
  *   ESP_OK                  `out` holds a verified credential
  *   PKOC_ERR_NO_APPLET      an ordinary card; report its UID instead

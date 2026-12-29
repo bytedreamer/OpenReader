@@ -96,13 +96,13 @@ void display_set_key_reset(int seconds_left);
 
 /* Show a card. NULL clears back to the idle state.
  *
- * The two kinds are shown differently, on purpose.
+ * A UID and a proven credential are shown differently, on purpose.
  *
  * A UID is displayed and stays up. It is not a secret in any useful sense —
  * anyone with a phone can read it off the badge — and seeing it is how you
  * tell whether the reader read the card you think it did.
  *
- * A PKOC credential is never displayed, and the fact of it is displayed only
+ * A PKOC or LEAF credential is never displayed, and the fact of it is displayed only
  * briefly. The credential is the value that names a person, and a screen at a
  * door showing it is a transcript legible to whoever is standing behind the
  * holder. So the panel shows one word, large enough to read at a glance from

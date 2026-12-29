@@ -12,6 +12,7 @@
 #include "rc522.h"
 #include "credential.h"
 #include "pkoc.h"
+#include "leaf.h"
 #include "display.h"
 #include "buzzer.h"
 #include "tamper.h"
@@ -74,27 +75,45 @@ static esp_err_t spi_bus_init(void)
 #if CONFIG_OPENREADER_RC522
 /* What did this card actually give us?
  *
- * PKOC first whenever the card's SAK says it speaks ISO/IEC 14443-4, because
- * a card that can prove who it is should be asked to rather than have its
- * UID copied off it. The three outcomes are deliberately not symmetrical:
+ * LEAF Verified and PKOC first whenever the card's SAK says it speaks
+ * ISO/IEC 14443-4, because a card that can prove who it is should be asked to
+ * rather than have its UID copied off it. LEAF goes first of the two for the
+ * reason in leaf.h. The outcomes are deliberately not symmetrical:
  *
  *   a verified credential   report it
- *   no applet, or the
- *   exchange broke down     report the UID, if this build allows it
- *   signature did not
- *   verify                  report nothing, ever
+ *   neither application     report the UID, if this build allows it
+ *   a PKOC exchange that
+ *   broke down              likewise
+ *   a LEAF exchange that
+ *   broke down              report nothing; the card has to be read again
+ *   the card could not
+ *   prove itself            report nothing, ever
  *
  * That last row is the one that matters. A card that cannot prove it holds
- * the private key has told us nothing at all, and falling back to the UID it
- * also happens to carry would hand the ACU something to make a decision on
- * — quietly turning a failed proof into a successful read.
+ * the private key, or that no trusted CA vouches for, has told us nothing at
+ * all, and falling back to the UID it also happens to carry would hand the
+ * ACU something to make a decision on — quietly turning a failed proof into a
+ * successful read.
  */
 static bool read_credential(const rc522_uid_t *uid, credential_t *out)
 {
-#if CONFIG_OPENREADER_PKOC
-    if (rc522_uid_is_iso14443_4(uid)) {
-        const esp_err_t err = pkoc_read(out);
+#if CONFIG_OPENREADER_LEAF || CONFIG_OPENREADER_PKOC
+    /* A card whose SAK claims ISO-DEP but that never answers RATS is an
+     * ordinary badge, not a fault. */
+    if (rc522_uid_is_iso14443_4(uid) && rc522_iso_dep_activate() == ESP_OK) {
+        esp_err_t err;
 
+#if CONFIG_OPENREADER_LEAF
+        err = leaf_read(out);
+        if (err == ESP_OK) {
+            return true;
+        }
+        if (err != LEAF_ERR_NO_APPLET) {
+            return false;       /* leaf.c has logged why */
+        }
+#endif
+#if CONFIG_OPENREADER_PKOC
+        err = pkoc_read(out);
         if (err == ESP_OK) {
             return true;
         }
@@ -107,15 +126,17 @@ static bool read_credential(const rc522_uid_t *uid, credential_t *out)
          * off the antenna partway through, since a PKOC transaction is
          * several round trips and a signature long. Either way there is
          * still a UID underneath. */
+#endif
     }
 
 #if !CONFIG_OPENREADER_PKOC_UID_FALLBACK
-    /* A PKOC-only door. A UID is not evidence of anything, and a panel that
-     * accepts both has the weaker of the two as its real security. */
-    ESP_LOGD(TAG, "no PKOC credential and the UID fallback is off");
+    /* A door for proven credentials only. A UID is not evidence of anything,
+     * and a panel that accepts both has the weaker of the two as its real
+     * security. */
+    ESP_LOGD(TAG, "no PKOC or LEAF credential and the UID fallback is off");
     return false;
 #endif
-#endif /* CONFIG_OPENREADER_PKOC */
+#endif /* CONFIG_OPENREADER_LEAF || CONFIG_OPENREADER_PKOC */
 
     memset(out, 0, sizeof(*out));
     out->kind      = CREDENTIAL_UID;
@@ -141,7 +162,7 @@ static void card_task(void *arg)
             credential_t cred;
             const bool   have = read_credential(&uid, &cred);
 
-            /* The card is left selected by rc522_poll() so that the PKOC
+            /* The card is left selected by rc522_poll() so that the APDU
              * exchange above has something to talk to. Letting it go is
              * ours to do, and it has to happen whether or not we got a
              * credential out of it. */
@@ -162,19 +183,21 @@ static void card_task(void *arg)
                 char hex[CREDENTIAL_MAX_BYTES * 2 + 1];
                 (void)credential_hex(&cred, hex, sizeof(hex));
 
-                if (cred.kind == CREDENTIAL_PKOC) {
+                if (cred.kind != CREDENTIAL_UID) {
                     /* The credential itself stays out of the ordinary log.
-                     * A PKOC public key is not a secret — that is the whole
-                     * point of it — but it is still the value that names a
+                     * Neither a PKOC public key nor a LEAF Open ID is a
+                     * secret, but either one is still the value that names a
                      * person, and a console printing it on every read is a
                      * transcript of who went through this door. What the log
                      * needs is that a card authenticated and how wide the
                      * credential was; the bits themselves are a bench
                      * question, so they move to debug. */
-                    ESP_LOGI(TAG, "card PKOC %s (%u bits)",
+                    ESP_LOGI(TAG, "card %s %s (%u bits)",
+                             credential_kind_name(&cred),
                              cred.verified ? "verified" : "NOT VERIFIED",
                              (unsigned)cred.bit_count);
-                    ESP_LOGD(TAG, "PKOC credential %s", hex);
+                    ESP_LOGD(TAG, "%s credential %s",
+                             credential_kind_name(&cred), hex);
                 } else {
                     ESP_LOGI(TAG, "card UID %s (%u bits, SAK 0x%02X)", hex,
                              (unsigned)cred.bit_count, uid.sak);
@@ -316,6 +339,10 @@ void app_main(void)
     }
 #endif
 
+#if CONFIG_OPENREADER_LEAF
+    leaf_init();
+#endif
+
 #if CONFIG_OPENREADER_DISPLAY
     /* Same reasoning as the RC522 above: a panel that does not come up is
      * a missing convenience, not a reason to leave the door without a PD. */
@@ -338,10 +365,10 @@ void app_main(void)
          * what makes it safe to verify a P-256 signature on this task — tens
          * of milliseconds of arithmetic that the OSDP task simply preempts.
          *
-         * The stack is doubled for PKOC because mbedTLS's elliptic curve
-         * code is where it goes: a UID-only reader never needs more than the
+         * The stack is doubled for PKOC and LEAF because mbedTLS's elliptic
+         * curve code is where it goes: a UID-only reader never needs more than the
          * 4 KB this had before. */
-#if CONFIG_OPENREADER_PKOC
+#if CONFIG_OPENREADER_PKOC || CONFIG_OPENREADER_LEAF
         const uint32_t card_stack = 8192;
 #else
         const uint32_t card_stack = 4096;

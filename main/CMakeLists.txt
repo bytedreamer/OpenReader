@@ -3,6 +3,7 @@ set(OPENREADER_SRCS
     "rs485.c"
     "rc522.c"
     "credential.c"
+    "entropy.c"
     "status_led.c"
     "buzzer.c"
     "tamper.c"
@@ -41,30 +42,36 @@ if(CONFIG_OPENREADER_SC2)
     endif()
 endif()
 
-# pkoc.c is the only file that includes the AsymCred headers, so a build with
-# PKOC turned off must not compile it — the component that supplies those
+# These are the only files that include the AsymCred headers, so a build with
+# neither credential must not compile them — the component that supplies those
 # headers registers itself empty in that configuration.
+if(CONFIG_OPENREADER_PKOC OR CONFIG_OPENREADER_LEAF)
+    list(APPEND OPENREADER_SRCS "asym_port.c")
+endif()
 if(CONFIG_OPENREADER_PKOC)
     list(APPEND OPENREADER_SRCS "pkoc.c")
+endif()
+if(CONFIG_OPENREADER_LEAF)
+    list(APPEND OPENREADER_SRCS "leaf.c")
 endif()
 
 idf_component_register(
     SRCS ${OPENREADER_SRCS}
     INCLUDE_DIRS "."
     REQUIRES osdp
-             asymcred            # PKOC transaction and credential derivation
+             asymcred            # PKOC and LEAF Verified transactions
              driver              # uart, spi_master, gpio
              esp_lcd             # ST7789 panel on SPI2
              esp_timer
-             mbedtls             # SHA-256 and ECDSA P-256 for PKOC;
-                                 # AES-128 for Secure Channel, AES-GCM to
-                                 # wrap the key at rest
+             mbedtls             # SHA-256 and ECDSA P-256 for PKOC and
+                                 # LEAF; AES-128 for Secure Channel, AES-GCM
+                                 # to wrap the key at rest
              nvs_flash           # where the Secure Channel key survives a
                                  # power cycle
              efuse               # finding the HMAC key block, if one is
                                  # burned — see sc_key.h
              esp_hw_support      # esp_hmac_calculate: derives the wrapping
                                  # key without the eFuse ever being readable
-             bootloader_support  # bootloader_random_enable — see pkoc.c
+             bootloader_support  # bootloader_random_enable — see entropy.h
              espressif__led_strip
              wolfssl)            # SC2 and pairing; empty without SC2

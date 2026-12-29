@@ -1,100 +1,16 @@
 #include "pkoc.h"
-#include "rc522.h"
+#include "asym_port.h"
+#include "entropy.h"
 
 #include "asymcred/asymcred_pkoc.h"
 #include "asymcred/asymcred_apdu.h"
 
-#include "bootloader_random.h"   /* entropy when the radio is not running */
 #include "esp_log.h"
-#include "esp_random.h"
-#include "mbedtls/bignum.h"
-#include "mbedtls/ecdsa.h"
-#include "mbedtls/ecp.h"
-#include "mbedtls/sha256.h"
 #include "sdkconfig.h"
 
 #include <string.h>
 
 static const char *TAG = "pkoc";
-
-/* ---- Crypto ------------------------------------------------------------
- *
- * AsymCred vendors no crypto: it asks for SHA-256, an ECDSA P-256
- * verification and a CSPRNG, and the consumer binds whatever the deployment
- * already has. On this board that is mbedTLS, which ESP-IDF ships and which
- * uses the C6's own accelerators where it can.
- *
- * Verification operates only on public values — the key the card sent and
- * the signature over a nonce we chose — so unlike the card's signing half it
- * is not side-channel sensitive. The random path is the one that matters.
- */
-
-static asymcred_status_t hal_sha256(void *user, const uint8_t *msg, size_t len,
-                                    uint8_t out[ASYMCRED_SHA256_LEN])
-{
-    (void)user;
-    return (mbedtls_sha256(msg, len, out, 0) == 0) ? ASYMCRED_OK
-                                                   : ASYMCRED_ERR_NOT_SUPPORTED;
-}
-
-static asymcred_status_t hal_p256_verify(void *user,
-                                         const uint8_t pub[ASYMCRED_P256_PUBKEY_LEN],
-                                         const uint8_t digest[ASYMCRED_SHA256_LEN],
-                                         const uint8_t sig[ASYMCRED_P256_SIG_LEN])
-{
-    (void)user;
-
-    mbedtls_ecp_group grp;
-    mbedtls_ecp_point Q;
-    mbedtls_mpi       r;
-    mbedtls_mpi       s;
-
-    mbedtls_ecp_group_init(&grp);
-    mbedtls_ecp_point_init(&Q);
-    mbedtls_mpi_init(&r);
-    mbedtls_mpi_init(&s);
-
-    /* Anything short of a valid signature over a valid point is the same
-     * answer to the caller — the credential is refused — so the failures
-     * funnel to one status rather than being classified. The distinction
-     * that matters is between this and a plumbing error, and there is no
-     * plumbing error here that is not also a refusal. */
-    asymcred_status_t st = ASYMCRED_ERR_BAD_SIGNATURE;
-
-    if (mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) == 0 &&
-        mbedtls_ecp_point_read_binary(&grp, &Q, pub,
-                                      ASYMCRED_P256_PUBKEY_LEN) == 0 &&
-        /* The card sent this point; nothing has checked it is on the curve.
-         * mbedtls_ecdsa_verify would reject an off-curve point anyway, but
-         * saying so explicitly is what the HAL contract asks for. */
-        mbedtls_ecp_check_pubkey(&grp, &Q) == 0 &&
-        mbedtls_mpi_read_binary(&r, sig, 32) == 0 &&
-        mbedtls_mpi_read_binary(&s, &sig[32], 32) == 0 &&
-        mbedtls_ecdsa_verify(&grp, digest, ASYMCRED_SHA256_LEN,
-                             &Q, &r, &s) == 0) {
-        st = ASYMCRED_OK;
-    }
-
-    mbedtls_mpi_free(&s);
-    mbedtls_mpi_free(&r);
-    mbedtls_ecp_point_free(&Q);
-    mbedtls_ecp_group_free(&grp);
-    return st;
-}
-
-static asymcred_status_t hal_rand(void *user, uint8_t *out, size_t len)
-{
-    (void)user;
-    esp_fill_random(out, len);
-    return ASYMCRED_OK;
-}
-
-static const asymcred_crypto_t s_crypto = {
-    .sha256            = hal_sha256,
-    .ecdsa_p256_verify = hal_p256_verify,
-    .rand_bytes        = hal_rand,
-    .user              = NULL,
-};
 
 /* ---- Reader identity ---------------------------------------------------- */
 
@@ -127,31 +43,9 @@ static const uint16_t kVersions[] = {
 #define CRED_WIDTH "64"
 #endif
 
-/* Parse exactly `bytes` bytes of hex. Returns false on anything malformed,
- * which the caller turns into a warning and a zero-filled field — a reader
- * that refuses to come up over a typo in an identifier the card ignores
- * would be trading a working door for a cosmetic fault. */
-static bool parse_hex(const char *hex, uint8_t *out, size_t bytes)
-{
-    if (hex == NULL || strlen(hex) != bytes * 2U) {
-        return false;
-    }
-    for (size_t i = 0U; i < bytes; i++) {
-        uint8_t v = 0U;
-        for (int half = 0; half < 2; half++) {
-            const char c = hex[i * 2U + (size_t)half];
-            uint8_t    n;
-            if (c >= '0' && c <= '9')      { n = (uint8_t)(c - '0'); }
-            else if (c >= 'a' && c <= 'f') { n = (uint8_t)(c - 'a' + 10); }
-            else if (c >= 'A' && c <= 'F') { n = (uint8_t)(c - 'A' + 10); }
-            else                           { return false; }
-            v = (uint8_t)((v << 4) | n);
-        }
-        out[i] = v;
-    }
-    return true;
-}
-
+/* A malformed identifier is a warning and zeros, not a failure: a reader that
+ * refused to come up over a typo in a value the card ignores would be trading
+ * a working door for a cosmetic fault. */
 esp_err_t pkoc_init(void)
 {
     memset(&s_config, 0, sizeof(s_config));
@@ -159,13 +53,13 @@ esp_err_t pkoc_init(void)
     uint8_t site[ASYMCRED_PKOC_SITE_ID_LEN];
     uint8_t location[ASYMCRED_PKOC_LOCATION_ID_LEN];
 
-    if (!parse_hex(CONFIG_OPENREADER_PKOC_SITE_ID, site, sizeof(site))) {
+    if (!asym_parse_hex(CONFIG_OPENREADER_PKOC_SITE_ID, site, sizeof(site))) {
         ESP_LOGW(TAG, "site identifier is not %u hex characters; sending "
                       "zeros", (unsigned)(sizeof(site) * 2U));
         memset(site, 0, sizeof(site));
     }
-    if (!parse_hex(CONFIG_OPENREADER_PKOC_LOCATION_ID, location,
-                   sizeof(location))) {
+    if (!asym_parse_hex(CONFIG_OPENREADER_PKOC_LOCATION_ID, location,
+                        sizeof(location))) {
         ESP_LOGW(TAG, "location identifier is not %u hex characters; sending "
                       "zeros", (unsigned)(sizeof(location) * 2U));
         memset(location, 0, sizeof(location));
@@ -186,17 +80,8 @@ esp_err_t pkoc_init(void)
 
     /* The transaction identifier is the only thing making the card's
      * signature fresh, so where it comes from is the security of the whole
-     * scheme rather than a detail.
-     *
-     * esp_random() is a true random number generator only while the RF
-     * subsystem is running, and this firmware never brings up Wi-Fi or
-     * Bluetooth. Without an entropy source it would return a repeatable
-     * sequence — and a repeatable nonce makes a captured card response
-     * replayable, which is precisely what PKOC exists to prevent. This
-     * enables the SAR-ADC entropy source instead, which is what ESP-IDF
-     * provides for exactly this case. Nothing in this firmware uses the ADC,
-     * so it can stay on for the life of the device. */
-    bootloader_random_enable();
+     * scheme rather than a detail. */
+    entropy_enable();
 
     if (!s_config.require_signature) {
         ESP_LOGW(TAG, "SIGNATURE VERIFICATION IS OFF. Every public key a "
@@ -213,48 +98,23 @@ esp_err_t pkoc_init(void)
 
 /* ---- The transaction ---------------------------------------------------- */
 
-/* AsymCred is a step machine and does no I/O of its own, so this is the
- * blocking transceive it wraps: hand the C-APDU to the ISO-DEP layer, hand
- * the R-APDU back. */
-static asymcred_status_t transceive(void *user,
-                                    const uint8_t *cmd, size_t cmd_len,
-                                    uint8_t *rsp, size_t rsp_cap,
-                                    size_t *rsp_len)
-{
-    (void)user;
-
-    const esp_err_t err = rc522_iso_dep_transceive(cmd, cmd_len, rsp, rsp_cap,
-                                                   rsp_len);
-    if (err == ESP_ERR_INVALID_SIZE) {
-        return ASYMCRED_ERR_BUFFER_TOO_SMALL;
-    }
-    return (err == ESP_OK) ? ASYMCRED_OK : ASYMCRED_ERR_TRUNCATED;
-}
-
 esp_err_t pkoc_read(credential_t *out)
 {
     if (out == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    esp_err_t err = rc522_iso_dep_activate();
-    if (err != ESP_OK) {
-        /* A card that never answers RATS is an ordinary badge, not a fault.
-         * Same treatment as an applet that is not there. */
-        ESP_LOGD(TAG, "no ISO-DEP: %s", esp_err_to_name(err));
-        return PKOC_ERR_NO_APPLET;
-    }
-
     asymcred_pkoc_t        pkoc;
     asymcred_pkoc_result_t res;
 
-    asymcred_status_t st = asymcred_pkoc_begin(&pkoc, &s_config, &s_crypto);
+    asymcred_status_t st = asymcred_pkoc_begin(&pkoc, &s_config,
+                                              asym_crypto());
     if (st != ASYMCRED_OK) {
         ESP_LOGE(TAG, "could not start a transaction (%d)", (int)st);
         return PKOC_ERR_TRANSACTION;
     }
 
-    st = asymcred_pkoc_run(&pkoc, transceive, NULL, &res);
+    st = asymcred_pkoc_run(&pkoc, asym_transceive, NULL, &res);
     if (st != ASYMCRED_OK) {
         const uint16_t sw = asymcred_pkoc_card_sw(&pkoc);
 

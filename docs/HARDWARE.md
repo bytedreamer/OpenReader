@@ -649,6 +649,7 @@ logs the read as it hands it to the OSDP task.
 | `VersionReg=0x00` at boot | RC522 CS on the wrong pin, or MISO/MOSI swapped |
 | Card reads on the bench, not in the enclosure | Metal near the antenna, or the RC522 mounted too far behind a thick faceplate |
 | PKOC card reports its UID instead of a credential | The applet did not answer SELECT, or the card was withdrawn mid-transaction — a PKOC exchange is several round trips and a signature long, so hold the card still. `idf.py monitor` at debug level says which |
+| LEAF card reports nothing at all | The log says which: the card left the field too soon, its certificate is from a CA this reader does not trust (a test card, unless its root is configured), or it could not prove it holds its key. None of these falls back to the UID |
 | PKOC card reports nothing at all | Either the signature failed to verify, which is logged as a warning and is never fallen back from, or this is a PKOC-only build and the card has no applet |
 | ESP32-C6 resets when the bus is connected | The 5 V TXD reached a GPIO — check §4. The pin may already be damaged |
 | Reads work, but the panel never sees the card | The PD went offline between the read and the next poll; queued credentials are discarded on a comms loss by design (spec 7.11/7.12) |
@@ -706,10 +707,14 @@ is involved — the same RC522 carries it, over ISO/IEC 14443-4 — so this is a
 `menuconfig` decision and a supply of PKOC cards, not another shopping list.
 See the README's "PKOC" section.
 
+**LEAF Verified** cards work the same way, except that a certificate from the
+LEAF CA vouches for the card's key. See the README's "LEAF Verified" section.
+
 Two settings there deserve a decision rather than a default. **Report the UID
-when a card has no PKOC applet** is on, which keeps a mixed population of
-badges working; turn it off for a PKOC-only door, because a panel that
-accepts either is only as strong as the weaker. And **verify the card's
+when a card has no PKOC or LEAF credential** is on, which keeps a mixed
+population of badges working; turn it off for a door that takes proven
+credentials only, because a panel that accepts either is only as strong as the
+weaker. And **verify the card's
 signature** must stay on for anything with a door behind it — with it off the
 reader repeats whatever public key a card claims, which is worth exactly as
 much as a UID.

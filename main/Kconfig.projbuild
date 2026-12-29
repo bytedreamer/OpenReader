@@ -324,21 +324,22 @@ menu "OpenReader"
             firmware logs a warning at every boot while it is off.
 
     config OPENREADER_PKOC_UID_FALLBACK
-        bool "Report the UID when a card has no PKOC applet"
-        depends on OPENREADER_PKOC
+        bool "Report the UID when a card has no PKOC or LEAF credential"
+        depends on OPENREADER_PKOC || OPENREADER_LEAF
         default y
         help
             On by default so a mixed population of badges keeps working: a
-            card with no PKOC applet is reported by UID exactly as before.
+            card that carries neither is reported by UID exactly as before.
 
-            Turn it off for a PKOC-only door. Then a card that cannot
-            authenticate produces nothing at all, which is the stricter and
-            more defensible position — a UID is not evidence of anything,
-            and a panel that accepts both has the weaker of the two as its
-            real security.
+            Turn it off for a door that takes proven credentials only. Then a
+            card that cannot authenticate produces nothing at all, which is
+            the stricter and more defensible position — a UID is not evidence
+            of anything, and a panel that accepts both has the weaker of the
+            two as its real security.
 
-            Either way, a card whose signature fails to verify is never
-            reported by UID. That is not a fallback, it is a failed proof.
+            Either way, a card whose signature or certificate fails to verify
+            is never reported by UID. That is not a fallback, it is a failed
+            proof.
 
     config OPENREADER_PKOC_SITE_ID
         string "PKOC site key identifier (32 hex characters)"
@@ -362,6 +363,39 @@ menu "OpenReader"
         help
             The second half of the reader identifier: which door this is.
             Same format and the same rules as the site identifier above.
+
+    config OPENREADER_LEAF
+        bool "LEAF Verified credentials (MIFARE DUOX)"
+        depends on OPENREADER_RC522
+        default y
+        help
+            Reads LEAF Verified credentials. The card presents a certificate
+            signed by the LEAF CA and signs a challenge from this reader;
+            only when both signatures verify is the Open ID in the
+            certificate sent to the ACU, as 40 bits in the W40-2 format.
+
+            Production cards need no configuration: the CA that signs them,
+            NXP LEAF RootCAvE200, is built in.
+
+            This is not LEAF Universal, the older scheme on DESFire, which
+            needs secret keys this reader does not hold.
+
+            Needs AsymCred's feature/leaf-verified branch.
+
+    config OPENREADER_LEAF_TEST_ANCHOR
+        string "LEAF test root public key (130 hex characters)"
+        depends on OPENREADER_LEAF
+        default ""
+        help
+            A second CA to accept, for test cards you issued yourself with
+            Cred-Bench or AsymCred's leaf-tool. The root's P-256 public key
+            as an uncompressed point, 04 then X then Y, in hex. leaf-tool
+            init-ca prints it.
+
+            Leave it empty on any reader on a door. Whoever holds a test
+            root's private key can issue a card with any Open ID, and the ACU
+            cannot tell it from a real one. The firmware logs a warning at
+            every boot while it is set.
 
     config OPENREADER_BUZZER
         bool "Audible output — active sounder on GPIO5"

@@ -379,8 +379,8 @@ static void draw_secure_row(const face_t *f)
  * with a phone can read it off the badge — and seeing it is how you confirm
  * the reader read the card you meant.
  *
- * A PKOC credential is never shown. It is the value that names a person, and
- * sixty-four characters of it on a screen at a door is a transcript readable
+ * A PKOC or LEAF credential is never shown. It is the value that names a
+ * person, and sixty-four characters of it on a screen at a door is a transcript readable
  * by whoever is standing behind the holder. One word goes up instead, big
  * enough to read at arm's length without leaning in, and it clears itself
  * after a few seconds: "a PKOC card was read" is a report about something
@@ -392,10 +392,10 @@ static void draw_secure_row(const face_t *f)
 #define CARD_W (LCD_W - 20)
 #define CARD_H 54
 
-/* How long a PKOC read stays on the face. Long enough to look up and read it
+/* How long a PKOC or LEAF read stays on the face. Long enough to look up and read it
  * after presenting a card, short enough that the panel is not still saying it
  * when the next person arrives. */
-#define CARD_PKOC_HOLD_MS 5000U
+#define CARD_PROVEN_HOLD_MS 5000U
 
 /* How much hex fits across the panel. At scale 1 a character is six pixels
  * wide, at scale 2 twelve; both counts are even so a row never breaks in the
@@ -416,7 +416,7 @@ static void draw_card_panel(const face_t *f)
         return;
     }
 
-    if (f->card.kind == CREDENTIAL_PKOC) {
+    if (f->card.kind != CREDENTIAL_UID) {
         /* One word, at four times the base glyph — the largest thing on the
          * face, and the only text here meant to be read from where the card
          * holder is standing rather than from a bench.
@@ -426,7 +426,8 @@ static void draw_card_panel(const face_t *f)
          * rendering those exactly like a proven one would make the panel
          * quietly complicit in the thing that configuration is dangerous
          * for. Same word, different colour; the boot log says the rest. */
-        draw_text(CARD_X + 10, CARD_Y + 18, "PKOC", 4,
+        draw_text(CARD_X + 10, CARD_Y + 18,
+                  credential_kind_name(&f->card), 4,
                   f->card.verified ? C_OK : C_WARN);
         return;
     }
@@ -656,14 +657,14 @@ static void render_task(void *arg)
         now = s_face;
         portEXIT_CRITICAL(&s_lock);
 
-        /* Expire a PKOC read out of the snapshot before the dirty check
+        /* Expire a PKOC or LEAF read out of the snapshot before the dirty check
          * below, so it costs exactly one repaint when the window closes and
          * nothing at all before or after. Doing it here rather than with a
          * timer somewhere is what keeps the render task the only thing that
          * decides when the panel changes. */
-        if (now.has_card && now.card.kind == CREDENTIAL_PKOC) {
+        if (now.has_card && now.card.kind != CREDENTIAL_UID) {
             const uint32_t ms = (uint32_t)(esp_timer_get_time() / 1000);
-            if ((ms - now.read_ms) >= CARD_PKOC_HOLD_MS) {
+            if ((ms - now.read_ms) >= CARD_PROVEN_HOLD_MS) {
                 memset(&now.card, 0, sizeof(now.card));
                 now.has_card = false;
                 now.read_ms  = 0;

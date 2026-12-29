@@ -6,6 +6,7 @@
 #include "tamper.h"
 #include "sc_key.h"
 #include "key_reset.h"
+#include "entropy.h"
 #if CONFIG_OPENREADER_SC2
 #include "sc2.h"
 #endif
@@ -22,7 +23,6 @@
 #include "esp_timer.h"          /* esp_timer_get_time — diagnostic cadence */
 #include "esp_system.h"         /* esp_reset_reason — restart reporting */
 #include "esp_random.h"         /* esp_fill_random — the SC RNG */
-#include "bootloader_random.h"  /* entropy for it, on a build without PKOC */
 #include "mbedtls/aes.h"        /* AES-128 ECB — the whole of SC's crypto */
 #include "sdkconfig.h"
 
@@ -326,12 +326,8 @@ static osdp_status_t sc_decrypt(void *user, const uint8_t key[OSDP_AES_KEY_LEN],
  * This is the one place in Secure Channel where the reader's own randomness
  * is load-bearing: a predictable RND.B lets anyone who has recorded one
  * session replay it. esp_fill_random() draws from the hardware RNG, which on
- * this part is a true RNG only once either the RF subsystem or the
- * bootloader's SAR-ADC entropy source is running, and this firmware brings
- * up no radio. pkoc.c turns that source on for its own nonce and does it
- * before the OSDP task starts; on a build with PKOC compiled out, bind_sc()
- * below turns it on instead. Either way it is running well before an ACU can
- * ask for a handshake. */
+ * this part is a true RNG only while an entropy source is running. bind_sc()
+ * below makes sure one is, well before an ACU can ask for a handshake. */
 static osdp_status_t sc_random(void *user, uint8_t *out, size_t len)
 {
     (void)user;
@@ -413,21 +409,8 @@ static void withdraw_scbk_d(void)
  * handshake, and the only way back is the button in key_reset.h. */
 static void bind_sc(void)
 {
-#if !CONFIG_OPENREADER_PKOC
-    /* Turn on an entropy source, because on this build nothing else has.
-     *
-     * esp_random() is only a true RNG while the RF subsystem is running, and
-     * this firmware never brings up Wi-Fi or Bluetooth — so without this it
-     * returns a repeatable sequence. A predictable RND.B lets anyone who
-     * recorded one handshake replay it, which would leave the Secure Channel
-     * looking entirely healthy while providing none of what it is for.
-     *
-     * pkoc.c enables the same SAR-ADC source for the same reason, and does it
-     * before this runs, so a PKOC build must not call it a second time —
-     * regi2c_saradc_enable() behind it is reference counted. Nothing in this
-     * firmware uses the ADC, so wherever it is turned on it stays on. */
-    bootloader_random_enable();
-#endif
+    /* RND.B below is only as good as this. See entropy.h. */
+    entropy_enable();
 
     uint8_t cuid[OSDP_SC_CUID_LEN];
     if (!build_cuid(cuid)) {
