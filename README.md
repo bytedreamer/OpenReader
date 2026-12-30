@@ -446,7 +446,7 @@ firmware's options and logs still say SC2.
 
 You need three things beyond a normal build:
 
-1. **OSDP-Embedded at `feature/osdp3`**, commit `0d4e8fc` or later. Point
+1. **OSDP-Embedded at `feature/osdp3`**, commit `7b710b5` or later. Point
    `OSDP_EMBEDDED_DIR` at that checkout.
 2. **wolfSSL v5.9.4-stable or later**, as a sibling `wolfssl` directory or
    wherever `WOLFSSL_ROOT` points. 5.9.4 is the first release with KMAC256.

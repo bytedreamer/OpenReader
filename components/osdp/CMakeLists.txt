@@ -27,6 +27,23 @@ if(NOT EXISTS "${OSDP_DIR}/core/include/osdp/osdp_types.h")
         "(CMake cache variable or environment variable) to your checkout.")
 endif()
 
+# A keyed reader relies on the library to refuse the published install key,
+# SCBK-D, and on an SC2 build to refuse pairing too. An older checkout does
+# neither and would still build, so look for a function that arrived with each
+# fix.
+set(OSDP_NEEDS "osdp_pd_clear_sc_scbk_d")
+if(CONFIG_OPENREADER_SC2)
+    set(OSDP_NEEDS "osdp_pd_clear_osdp3_scbk")
+endif()
+file(STRINGS "${OSDP_DIR}/pd/include/osdp/osdp_pd.h" OSDP_HAS_FIX
+     REGEX "${OSDP_NEEDS}")
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND NOT OSDP_HAS_FIX)
+    message(FATAL_ERROR
+        "'${OSDP_DIR}' is too old: it has no ${OSDP_NEEDS}(), so a keyed "
+        "reader would go on accepting the published install key. Update it to "
+        "1bc37f3 or later on main, or 7b710b5 or later on feature/osdp3.")
+endif()
+
 # Globbed rather than listed: upstream adds message codecs over time, and a
 # stale hand-maintained list fails as a confusing link error rather than an
 # obvious one. src/dispatch is intentionally excluded — it is the Monitor

@@ -22,8 +22,9 @@
  *                      store that looks damaged would let anyone who can
  *                      corrupt flash re-key the reader.
  *
- * It works both ways. A stored SC2 key, readable or not, stops the reader
- * answering SCBK-D on SC1. osdp_reader.c does that, from sc2_key_state().
+ * It works both ways: a stored SC2 key stops the reader answering SCBK-D on
+ * SC1. The library applies both rules for a key it holds. For one that won't
+ * load, sc2_bind() keeps pairing off and osdp_reader.c never binds SCBK-D.
  *
  * The physical key reset (key_reset.h) erases the paired key with the SC1
  * one and is the only way back from the last two states.
@@ -41,18 +42,14 @@
 #include <stdbool.h>
 
 /* Bind SC2 and, if this build can, pairing. `cuid` is the PD's cUID, the
- * same eight bytes SC1 uses. `sc1_keyed` says whether anything is stored in
- * SC1's slot, readable or not. Call once the entropy source is on. */
+ * same eight bytes SC1 uses. `sc1_unreadable` says SC1's slot holds a key that
+ * won't load, which the library can't know. Call once the entropy source is
+ * on. */
 void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN],
-              bool sc1_keyed);
+              bool sc1_unreadable);
 
 /* What SC2's slot of the key store holds. Valid after sc2_bind(), and it
  * changes to SC_KEY_LOADED when a pairing succeeds. */
 sc_key_state_t sc2_key_state(void);
-
-/* SC1 has just been keyed, so stop accepting pairing. Does nothing if the
- * reader is already paired, if pairing is already closed, or if
- * OPENREADER_SC2_DENY_REPAIR is off. Not from inside osdp_pd_tick(). */
-void sc2_close_pairing(osdp_pd_t *pd);
 
 #endif /* SC2_H */

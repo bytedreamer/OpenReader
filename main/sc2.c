@@ -77,23 +77,8 @@ sc_key_state_t sc2_key_state(void)
     return s_key;
 }
 
-void sc2_close_pairing(osdp_pd_t *pd)
-{
-#if CONFIG_OPENREADER_SC2_DENY_REPAIR
-    if (s_key != SC_KEY_NONE || pd->pair == NULL) {
-        return;
-    }
-    /* Written directly because osdp_pd_attach_pair() ignores a NULL driver,
-     * so the library has no way to detach one. */
-    pd->pair = NULL;
-    ESP_LOGI(TAG, "keyed over SC1; no longer accepting pairing");
-#else
-    (void)pd;
-#endif
-}
-
 void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN],
-              bool sc1_keyed)
+              bool sc1_unreadable)
 {
     /* Before anything that can fail. The caller decides from s_key whether
      * to answer SCBK-D, and a paired reader must not fall back to it because
@@ -121,18 +106,18 @@ void sc2_bind(osdp_pd_t *pd, const uint8_t cuid[OSDP3_CUID_LEN],
 
     case SC_KEY_NONE:
 #if CONFIG_OPENREADER_SC2_DENY_REPAIR
-        /* The library's own check only looks for an SC2 key, so a reader
-         * keyed over SC1 would still pair with anyone. */
-        if (sc1_keyed) {
-            ESP_LOGI(TAG, "SC2: not paired, and refusing to pair because "
-                          "an SC1 key is stored. Hold the key-reset button "
-                          "to allow it.");
+        /* The library refuses to pair once it holds an SC1 key. One that
+         * won't load it never sees, so that case is refused here. */
+        if (sc1_unreadable) {
+            ESP_LOGE(TAG, "SC2: not paired, and refusing to pair because "
+                          "the stored SC1 key will not come back. Hold the "
+                          "key-reset button to clear it.");
             return;
         }
 #else
-        (void)sc1_keyed;
+        (void)sc1_unreadable;
 #endif
-        ESP_LOGW(TAG, "SC2: not paired yet; waiting for an ACU to pair");
+        ESP_LOGI(TAG, "SC2: not paired");
         break;
 
     case SC_KEY_UNREADABLE:

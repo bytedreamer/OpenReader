@@ -113,9 +113,9 @@ typedef enum {
 static sc_mode_t s_sc_mode = SC_MODE_OFF;
 
 #if CONFIG_OPENREADER_SC2
-/* What SC1's slot of the key store holds. s_sc_mode can't say: a reader keyed
- * only over SC2 is SC_MODE_KEYED with this slot empty. */
-static sc_key_state_t s_sc1_key = SC_KEY_NONE;
+/* An SC1 key is stored and won't load. s_sc_mode can't say, because
+ * SC_MODE_FAULT has other causes. */
+static bool s_sc1_unreadable = false;
 #endif
 
 /* ---- Identity ----------------------------------------------------------- */
@@ -354,50 +354,19 @@ static bool build_cuid(uint8_t cuid[OSDP_SC_CUID_LEN])
     return true;
 }
 
-/* Withdraw SCBK-D, so a keyed reader stops answering the published key.
- *
- * OSDP-Embedded's main now refuses SCBK-D by itself once the PD holds an
- * SCBK, and has osdp_pd_clear_sc_scbk_d() for this (1bc37f3). feature/osdp3,
- * which the SC2 build uses, has neither yet, so this still writes the public
- * struct directly. Once that branch has the commit, call the setter instead.
- *
- * It matters at exactly one moment and it matters a great deal. When an
- * osdp_KEYSET lands, the spec leaves the live session running and the ACU
- * re-handshakes when it chooses. Between those two events the PD would still
- * accept key selector 0 — and an attacker watching the bus has just seen the
- * one command that tells them the reader is now worth re-handshaking with a
- * key they already know.
- *
- * A handshake begun on SCBK-D but not finished goes with it. */
-static void withdraw_scbk_d(void)
-{
-    s_pd.sc.scbk_d_set = false;
-    memset(s_pd.sc.scbk_d, 0, sizeof(s_pd.sc.scbk_d));
-    s_pd.sc.got_chlng = false;
-}
-
 #if CONFIG_OPENREADER_SC2
-/* Being keyed on one channel closes the way in on the other.
+/* Pairing keys the reader as osdp_KEYSET does, so it leaves install mode too.
  *
- * SC1 and SC2 each have a door for a reader nobody has keyed: SCBK-D, which
- * is published, and pairing, which under the demo CA is open to anyone. Left
- * open on a reader that is keyed, either one lets a stranger on the bus
- * open a session of their own, collect card reads and store their own key.
+ * The library does the part that matters: a key on either channel makes it
+ * refuse SCBK-D, and refuse pairing under OPENREADER_SC2_DENY_REPAIR. This
+ * keeps the LCD in step. Pairing finishes inside osdp_pd_tick(), so it runs
+ * after every tick.
  *
- * bind_sc() settles this at boot. This is for a reader keyed while running.
- * osdp_KEYSET and pairing both happen inside osdp_pd_tick(), where the PD's
- * pairing state must not be touched, so it runs right after every tick. */
-static void close_other_channel(void)
+ * An SC1 key that won't load stays a fault, as it will at the next boot. */
+static void note_pairing(void)
 {
-    if (s_sc1_key != SC_KEY_NONE) {
-        sc2_close_pairing(&s_pd);
-        return;
-    }
-    if (sc2_key_state() == SC_KEY_LOADED && s_sc_mode != SC_MODE_KEYED) {
-        withdraw_scbk_d();
-        /* With no SC1 key, a session that is up is on SCBK-D, and would
-         * otherwise outlive the key. */
-        osdp_sc_session_init(&s_pd.sc.session);
+    if (sc2_key_state() == SC_KEY_LOADED && s_sc_mode != SC_MODE_KEYED &&
+        !s_sc1_unreadable) {
         s_sc_mode = SC_MODE_KEYED;
         ESP_LOGI(TAG, "paired over SC2; this reader no longer answers "
                       "SCBK-D");
@@ -447,14 +416,13 @@ static void bind_sc(void)
      * identity, not SC1's. */
     _Static_assert(OSDP3_CUID_LEN == OSDP_SC_CUID_LEN,
                    "SC1 and SC2 no longer agree on the cUID length");
-    s_sc1_key = stored;
-    sc2_bind(&s_pd, cuid, stored != SC_KEY_NONE);
+    s_sc1_unreadable = stored == SC_KEY_UNREADABLE;
+    sc2_bind(&s_pd, cuid, s_sc1_unreadable);
 #endif
 
     switch (stored) {
     case SC_KEY_LOADED:
         osdp_pd_set_sc_scbk(&s_pd, scbk);
-        withdraw_scbk_d();
         s_sc_mode = SC_MODE_KEYED;
         ESP_LOGI(TAG, "Secure Channel: operational SCBK loaded (%s); "
                       "SCBK-D refused",
@@ -687,16 +655,12 @@ static osdp_status_t command_handler(void *user, uint8_t code,
                 return OSDP_ERR_INVALID_ARG;
             }
 
-            /* Stored. From here on this reader is keyed: it answers on the
-             * new SCBK and refuses the published one. The live session is
-             * deliberately left running — spec semantics are that the new
-             * key takes effect at the next handshake, which the ACU starts
-             * when it chooses. */
-            withdraw_scbk_d();
+            /* Stored. The library takes the key up when it sends this ACK,
+             * and from then on answers on it and refuses the published one.
+             * The live session is deliberately left running — spec semantics
+             * are that the new key takes effect at the next handshake, which
+             * the ACU starts when it chooses. */
             s_sc_mode = SC_MODE_KEYED;
-#if CONFIG_OPENREADER_SC2
-            s_sc1_key = SC_KEY_LOADED;
-#endif
             ESP_LOGI(TAG, "osdp_KEYSET applied and stored; this reader is "
                           "now keyed and no longer answers SCBK-D");
 
@@ -1201,7 +1165,7 @@ void osdp_reader_run(void)
     for (;;) {
         osdp_pd_tick(&s_pd);
 #if CONFIG_OPENREADER_SC2
-        close_other_channel();
+        note_pairing();
 #endif
         drain_card_queue();
 
