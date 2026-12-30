@@ -309,8 +309,12 @@ rm hmac_key.bin        # nothing ever needs it again
 
 Unlike flash encryption this is not a whole-device, one-way commitment — it
 burns one key block and leaves the rest of the chip alone. Do it before the
-reader is keyed, or after: a key found stored in the clear is rewrapped on
-the next boot once the block exists.
+reader is keyed if you can. If you do it after, the next boot rewraps the
+stored key and overwrites the plaintext copy, but it cannot undo a copy
+somebody already took, so give the reader a new key as well.
+
+Old keys do not stay in flash. NVS itself only marks a value as erased, so
+the reader overwrites the old one after a rotation and after a key reset.
 
 **With no such block burned the key is stored in plaintext**, and every boot
 says so at `ESP_LOGE`. That is deliberate — a bare board can still bring

@@ -5,6 +5,7 @@
 #include "esp_efuse.h"
 #include "esp_hmac.h"
 #include "esp_log.h"
+#include "esp_partition.h"
 #include "esp_random.h"
 #include "mbedtls/gcm.h"
 #include "nvs.h"
@@ -231,6 +232,101 @@ static esp_err_t write_blob(const uint8_t *blob, size_t len)
     return err;
 }
 
+/* ---- Clearing what NVS leaves behind ------------------------------------ */
+
+/* NVS never overwrites an old value. It marks the entry erased and leaves
+ * the data in flash until the whole page is recycled, which with this little
+ * stored may never happen. A key that was rotated, rewrapped or reset would
+ * stay readable with esptool.
+ *
+ * So write zeros over every erased entry. Flash bits can be cleared without
+ * erasing the sector, so nothing live is ever moved or at risk: a power cut
+ * part way through leaves only entries for the next boot to finish. NVS does
+ * not read an erased entry's data. ESP-IDF's nvs_purge_all() works the same
+ * way, but v5.5 does not have it.
+ *
+ * The layout is the one ESP-IDF documents: 4 KB pages, each a 32-byte header,
+ * a 32-byte table with two bits per entry, then 126 entries of 32 bytes. */
+#define NVS_PAGE_LEN      4096U
+#define NVS_HEADER_LEN    32U
+#define NVS_ENTRY_LEN     32U
+#define NVS_ENTRIES       126U
+#define NVS_ENTRY_ERASED  0U            /* both table bits cleared          */
+
+#define NVS_PAGE_ACTIVE   0xFFFFFFFEU   /* the only page states with live   */
+#define NVS_PAGE_FULL     0xFFFFFFFCU   /* data in them                     */
+#define NVS_PAGE_FREEING  0xFFFFFFF8U
+#define NVS_OLDEST_FORMAT 0xFFU         /* the version byte counts down     */
+#define NVS_NEWEST_FORMAT 0xFEU
+
+static bool all_bytes(const uint8_t *p, size_t len, uint8_t value)
+{
+    while (len > 0U && *p == value) {
+        p++;
+        len--;
+    }
+    return len == 0U;
+}
+
+static esp_err_t clear_page(const esp_partition_t *part, size_t page)
+{
+    uint8_t head[NVS_HEADER_LEN + NVS_ENTRY_LEN];   /* header, then table */
+    esp_err_t err = esp_partition_read_raw(part, page, head, sizeof(head));
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    uint32_t state;
+    memcpy(&state, head, sizeof(state));
+    const bool in_use = state == NVS_PAGE_ACTIVE || state == NVS_PAGE_FULL ||
+                        state == NVS_PAGE_FREEING;
+    if (in_use && head[8] != NVS_OLDEST_FORMAT &&
+        head[8] != NVS_NEWEST_FORMAT) {
+        return ESP_ERR_NOT_SUPPORTED;   /* not a table this code can read */
+    }
+
+    for (size_t i = 0; i < NVS_ENTRIES; i++) {
+        const uint8_t bits =
+            (head[NVS_HEADER_LEN + i / 4U] >> (i % 4U * 2U)) & 3U;
+        if (in_use && bits != NVS_ENTRY_ERASED) {
+            continue;
+        }
+
+        /* Skip what is already blank or cleared, so this writes to flash
+         * only when there is something to remove. */
+        const size_t at = page + sizeof(head) + i * NVS_ENTRY_LEN;
+        uint8_t entry[NVS_ENTRY_LEN];
+        err = esp_partition_read_raw(part, at, entry, sizeof(entry));
+        if (err == ESP_OK && !all_bytes(entry, sizeof(entry), 0x00U) &&
+            !all_bytes(entry, sizeof(entry), 0xFFU)) {
+            memset(entry, 0, sizeof(entry));
+            err = esp_partition_write_raw(part, at, entry, sizeof(entry));
+        }
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t clear_old_keys(void)
+{
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS,
+        NVS_DEFAULT_PART_NAME);
+    esp_err_t err = (part != NULL) ? ESP_OK : ESP_ERR_NOT_FOUND;
+
+    for (size_t page = 0; err == ESP_OK && page < part->size;
+         page += NVS_PAGE_LEN) {
+        err = clear_page(part, page);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "could not clear old keys out of flash (%s); one may "
+                      "still be readable with esptool", esp_err_to_name(err));
+    }
+    return err;
+}
+
 /* ---- Public ------------------------------------------------------------- */
 
 esp_err_t sc_key_init(void)
@@ -255,6 +351,13 @@ esp_err_t sc_key_init(void)
         ESP_LOGE(TAG, "SCBK store: NO eFuse HMAC key burned — the Secure "
                       "Channel key is stored in the clear and can be read "
                       "off this board with esptool. See sc_key.h.");
+    }
+
+    /* Finishes a clear that lost power, and cleans up after firmware that
+     * did not do it. A store that would not initialise is left alone. */
+    nvs_stats_t stats;
+    if (nvs_get_stats(NULL, &stats) == ESP_OK) {
+        (void)clear_old_keys();
     }
     return ESP_OK;
 }
@@ -340,6 +443,11 @@ esp_err_t sc_key_store(const uint8_t scbk[SC_KEY_LEN])
      * a log line is the easiest place in a system for a secret to end up. */
     ESP_LOGI(TAG, "new SCBK stored (%s)",
              s_have_efuse ? "eFuse-wrapped" : "IN THE CLEAR");
+
+    /* The key this one replaces, or the plaintext copy of a rewrapped one.
+     * A failure is logged, but the new key is stored and that is what the
+     * caller is asking about. */
+    (void)clear_old_keys();
     return ESP_OK;
 }
 
@@ -354,17 +462,7 @@ esp_err_t sc_key_erase(void)
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         return ESP_OK;   /* nothing stored; already in install mode */
     }
-    if (err != ESP_OK) {
-        /* The store won't open, so there is no single key to remove. Rebuild
-         * all of it, or the button could not recover the very state the log
-         * says to use it for. Only keys are kept in NVS. */
-        ESP_LOGW(TAG, "the key store will not open (%s); erasing all of it",
-                 esp_err_to_name(err));
-        err = nvs_flash_erase();
-        if (err == ESP_OK) {
-            err = nvs_flash_init();
-        }
-    } else {
+    if (err == ESP_OK) {
         err = nvs_erase_key(h, NVS_KEY_SCBK);
         if (err == ESP_ERR_NVS_NOT_FOUND) {
             err = ESP_OK;
@@ -373,6 +471,21 @@ esp_err_t sc_key_erase(void)
             err = nvs_commit(h);
         }
         nvs_close(h);
+        /* Only after the commit: until then the entries are not erased. */
+        if (err == ESP_OK) {
+            err = clear_old_keys();
+        }
+    }
+    if (err != ESP_OK) {
+        /* The store won't open, or the keys won't come out of it. Rebuild
+         * all of it, or the button could not recover the very state the log
+         * says to use it for. Only keys are kept in NVS. */
+        ESP_LOGW(TAG, "could not remove the keys one by one (%s); erasing "
+                      "the whole store", esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err == ESP_OK) {
+            err = nvs_flash_init();
+        }
     }
 
     if (err == ESP_OK) {

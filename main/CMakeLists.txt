@@ -40,6 +40,7 @@ idf_component_register(
                                  # wrap the key at rest
              nvs_flash           # where the Secure Channel key survives a
                                  # power cycle
+             esp_partition       # overwriting old keys NVS leaves behind
              efuse               # finding the HMAC key block, if one is
                                  # burned — see sc_key.h
              esp_hw_support      # esp_hmac_calculate: derives the wrapping
