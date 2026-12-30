@@ -661,7 +661,7 @@ logs the read as it hands it to the OSDP task.
 | LCD says `INSTALL / SCBK-D`, panel will not connect | The reader is unkeyed and waiting. Point the panel at it with Secure Channel enabled and the *default* key, then send `osdp_KEYSET` |
 | LCD says `INSTALL / OPEN KEY` | A session is up, but under the published install key. Working as intended, and not yet secure — send `osdp_KEYSET` |
 | LCD says `NO SESSION` after keying | The reader is keyed and the panel disagrees about the key. Not a wiring fault. Hold BOOT for ten seconds to return to install mode and re-key |
-| LCD says `KEY FAULT` | A key is stored and will not decrypt — a damaged store, or flash moved to a different chip than the eFuse that wrapped it. The reader refuses *every* handshake, including SCBK-D, on purpose. Hold BOOT for ten seconds |
+| LCD says `KEY FAULT` | A key is stored and will not decrypt — a damaged store, or flash moved to a different chip than the eFuse that wrapped it. The reader refuses *every* handshake, including SCBK-D, and sends no card reads, on purpose. On a new board it can mean the flash holds something else. Hold BOOT for ten seconds |
 | Boot logs `NO eFuse HMAC key burned` at `E` level | No eFuse block is provisioned, so the Secure Channel key is stored in plaintext. Fine on a bench, not on a door — see the README |
 
 ---

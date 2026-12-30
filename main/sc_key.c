@@ -355,17 +355,25 @@ esp_err_t sc_key_erase(void)
         return ESP_OK;   /* nothing stored; already in install mode */
     }
     if (err != ESP_OK) {
-        return err;
+        /* The store won't open, so there is no single key to remove. Rebuild
+         * all of it, or the button could not recover the very state the log
+         * says to use it for. Only keys are kept in NVS. */
+        ESP_LOGW(TAG, "the key store will not open (%s); erasing all of it",
+                 esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err == ESP_OK) {
+            err = nvs_flash_init();
+        }
+    } else {
+        err = nvs_erase_key(h, NVS_KEY_SCBK);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
     }
-
-    err = nvs_erase_key(h, NVS_KEY_SCBK);
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        err = ESP_OK;
-    }
-    if (err == ESP_OK) {
-        err = nvs_commit(h);
-    }
-    nvs_close(h);
 
     if (err == ESP_OK) {
         ESP_LOGW(TAG, "SCBK erased — this reader is back in install mode "

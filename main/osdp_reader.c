@@ -388,6 +388,24 @@ static void withdraw_scbk_d(void)
     memset(s_pd.sc.scbk_d, 0, sizeof(s_pd.sc.scbk_d));
 }
 
+/* A key is stored and won't load, so treat this reader as keyed.
+ *
+ * Binding no key at all is not enough. The library takes a PD with no key for
+ * one nobody has set up yet: it answers polls in the clear, card reads
+ * included, and accepts an osdp_KEYSET in the clear from anyone.
+ *
+ * So give it a random key and forget it. No handshake can succeed, and the
+ * library refuses every clear-text command except osdp_ID, osdp_CAP and
+ * osdp_COMSET, as it does for any keyed PD. */
+static void lock_out(void)
+{
+    uint8_t scbk[OSDP_SC_KEY_LEN];
+    esp_fill_random(scbk, sizeof(scbk));
+    osdp_pd_set_sc_scbk(&s_pd, scbk);
+    memset(scbk, 0, sizeof(scbk));
+    s_sc_mode = SC_MODE_FAULT;
+}
+
 /* Decide which key this PD comes up on, and bind it.
  *
  * The three-way split is the whole install-mode policy in one place:
@@ -396,7 +414,8 @@ static void withdraw_scbk_d(void)
  *                      and give it a real key. Install mode.
  *   a key came back    answer on that key ALONE. SCBK-D is never bound, so
  *                      being keyed actually means something.
- *   stored, unreadable answer on nothing at all, and say so loudly.
+ *   stored, unreadable answer on nothing at all, and say so loudly. See
+ *                      lock_out().
  *
  * That last case is the one worth defending. Falling back to install mode
  * when the key store looks damaged would hand anyone who can corrupt flash a
@@ -462,7 +481,7 @@ static void bind_sc(void)
 
     case SC_KEY_UNREADABLE:
     default:
-        s_sc_mode = SC_MODE_FAULT;
+        lock_out();
         ESP_LOGE(TAG, "Secure Channel: a key is stored and will not come "
                       "back. Refusing every handshake rather than falling "
                       "back to SCBK-D. Hold the key-reset button to return "
