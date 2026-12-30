@@ -61,9 +61,13 @@
  * eFuse — but a reader on a door in that state is one esptool read-flash
  * away from having no Secure Channel at all.
  *
- * Burning the block later is not too late: a key found stored in the clear
- * is rewrapped on the next load, so provisioning the eFuse on an already
- * deployed reader protects the key it is already carrying.
+ * Burning the block later still helps: a key found stored in the clear is
+ * rewrapped on the next load and its plaintext copy is overwritten. It cannot
+ * undo a copy somebody already took, so give the reader a new key as well.
+ *
+ * The same goes for every key that stops being used. NVS only marks an old
+ * value as erased, so this module overwrites it after a rotation, a rewrap
+ * and a key reset, and checks again on every boot.
  *
  * ---- What this does NOT protect against ----
  *
