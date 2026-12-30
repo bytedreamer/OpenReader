@@ -233,39 +233,24 @@ static void card_task(void *arg)
 #if CONFIG_OPENREADER_SECURE_CHANNEL
 /* Bring up the flash key/value store that holds the Secure Channel key.
  *
- * The recovery case is the interesting one. A partition that is full, or
- * written by a version of NVS this build cannot read, is repaired by erasing
- * it — which is a reasonable thing to do to a store whose only contents are
- * a key that can be re-issued by the panel, and an unreasonable thing to do
- * silently. Erasing it drops the reader back to install mode, so it says so
- * at ESP_LOGE: someone will otherwise spend an afternoon wondering why a
- * reader they keyed last week is asking for SCBK-D again.
+ * ESP-IDF's examples erase a store that won't initialise and carry on. Not
+ * here: that would lose the key and put the reader back in install mode,
+ * answering a published key, with only a line in the boot log to say so.
  *
- * A failure that erasing does not fix is not fatal either. The reader still
- * comes up, sc_key_load() reports the store as unreadable, and the PD
- * refuses every handshake rather than falling back to a published key — see
- * bind_sc(). A reader that will not talk is diagnosable from the head end; a
- * reader that will not boot looks exactly like a dead cable. */
+ * So a failure is left as it is. sc_key_load() then reports the store as
+ * unreadable, the LCD says KEY FAULT, and the reader refuses to talk until
+ * someone holds the key-reset button, which rebuilds the store. It still
+ * boots, because a reader that will not talk is diagnosable from the head end
+ * and one that will not boot looks exactly like a dead cable. */
 static void key_store_init(void)
 {
-    esp_err_t err = nvs_flash_init();
-
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES ||
-        err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGE(TAG, "the NVS partition is unusable (%s) and is being "
-                      "erased — ANY STORED SECURE CHANNEL KEY IS GONE and "
-                      "this reader will come up in install mode",
-                 esp_err_to_name(err));
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
+    const esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "NVS init failed (%s) — the Secure Channel key cannot "
-                      "be read and every handshake will be refused",
+        ESP_LOGE(TAG, "the key store will not open (%s). Leaving it alone and "
+                      "refusing every handshake. Hold the key-reset button to "
+                      "erase it and return to install mode.",
                  esp_err_to_name(err));
-        return;
     }
-
     ESP_ERROR_CHECK(sc_key_init());
 }
 #endif /* CONFIG_OPENREADER_SECURE_CHANNEL */

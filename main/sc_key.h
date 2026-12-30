@@ -108,10 +108,11 @@ typedef enum {
 
 /* Open the store and work out which protection is available.
  *
- * Requires nvs_flash_init() to have succeeded first. Does not read the key —
- * sc_key_load() does that — because the two questions have different answers
- * and the caller wants them separately: this one is about the device, that
- * one is about whether it has been keyed. */
+ * Call after nvs_flash_init(), even if that failed: every key then loads as
+ * SC_KEY_UNREADABLE, and sc_key_erase() can rebuild the store. Does not read
+ * the key — sc_key_load() does that — because the two questions have
+ * different answers and the caller wants them separately: this one is about
+ * the device, that one is about whether it has been keyed. */
 esp_err_t sc_key_init(void);
 
 /* Read the operational SCBK back, if there is one.
@@ -141,7 +142,8 @@ esp_err_t sc_key_store_sc2(const uint8_t scbk[SC2_KEY_LEN]);
 #endif
 
 /* Erase the operational key, returning the reader to install mode. With
- * SC2 built in it erases the paired key too, in the same commit.
+ * SC2 built in it erases the paired key too, in the same commit. If the
+ * store itself won't open, it erases and rebuilds the whole store.
  *
  * The only caller should be the physical reset in key_reset.h. There is
  * deliberately no command, no console verb and no remote path to this: a

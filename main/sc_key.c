@@ -424,21 +424,30 @@ esp_err_t sc_key_erase(void)
         return ESP_OK;   /* nothing stored; already in install mode */
     }
     if (err != ESP_OK) {
-        return err;
-    }
-
-    err = slot_erase(h, &SLOT_SC1);
+        /* The store won't open, so there is no single key to remove. Rebuild
+         * all of it, or the button could not recover the very state the log
+         * says to use it for. Only keys are kept in NVS. */
+        ESP_LOGW(TAG, "the key store will not open (%s); erasing all of it",
+                 esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err == ESP_OK) {
+            err = nvs_flash_init();
+        }
+    } else {
+        err = slot_erase(h, &SLOT_SC1);
 #if CONFIG_OPENREADER_SC2
-    /* The paired key goes with the SC1 one. A reset that left a working SC2
-     * key behind would leave the reader trusting the old ACU over SC2. */
-    if (err == ESP_OK) {
-        err = slot_erase(h, &SLOT_SC2);
-    }
+        /* The paired key goes with the SC1 one. A reset that left a working
+         * SC2 key behind would leave the reader trusting the old ACU over
+         * SC2. */
+        if (err == ESP_OK) {
+            err = slot_erase(h, &SLOT_SC2);
+        }
 #endif
-    if (err == ESP_OK) {
-        err = nvs_commit(h);
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
     }
-    nvs_close(h);
 
     if (err == ESP_OK) {
         ESP_LOGW(TAG, "SCBK erased — this reader is back in install mode "

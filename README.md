@@ -419,10 +419,15 @@ be recovered by re-flashing.
 
 `KEY FAULT` means the key store is damaged, or the flash was moved to a
 different chip than the eFuse that wrapped it. The reader then refuses
-**every** handshake, including SCBK-D. That is on purpose: a reader that fell
-back to install mode whenever its key store looked damaged would hand anyone
-who can corrupt flash a downgrade to a published key. Hold BOOT to return it
-to install mode deliberately.
+**every** handshake, including SCBK-D, and sends no card reads. In the clear
+it answers only `osdp_ID`, `osdp_CAP` and `osdp_COMSET`, like any keyed
+reader. That is on purpose: a reader that fell back to install mode whenever
+its key store looked damaged would hand anyone who can corrupt flash a
+downgrade to a published key. Hold BOOT to return it to install mode
+deliberately.
+
+A new board can show `KEY FAULT` on its first boot if its flash still holds
+something else. Hold BOOT once, or run `idf.py erase-flash` before flashing.
 
 ## Secure Channel 2 and PQC pairing (experimental)
 
